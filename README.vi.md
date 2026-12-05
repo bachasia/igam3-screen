@@ -106,6 +106,10 @@ git clone https://github.com/nguyenduchoai/igam3-screen.git
 bash igam3-screen/install-macos.sh --lang vi
 ```
 
+Không dùng git: tải `igam3-screen-macos-<phiên bản>.tar.gz` ở
+[Releases](https://github.com/nguyenduchoai/igam3-screen/releases/latest), rồi
+`tar xzf igam3-screen-macos-*.tar.gz && bash igam3-screen/install-macos.sh --lang vi`.
+
 Không cần `sudo`. Cần Python 3.11 đến 3.14 và libusb (`brew install python@3.13 libusb`), cùng Internet để tải thư viện.
 Trên macOS màn được điều khiển thẳng qua USB (`USB_BULK: true` trong `app/config.yaml`): đi qua cổng serial thì hình bị
 vỡ, vì macOS chia dữ liệu thành các gói USB khác với cách màn này đọc. Nếu hình vẫn vỡ sau khi cài, rút cáp màn ra
@@ -293,6 +297,11 @@ igam3-screen mode vietnam            # hoặc: igam3-screen vietnam
 igam3-screen logo logo-cua-ban.png   # logo nhỏ ở góc, đặt trên tấm nền kem; --none để bỏ
 ```
 
+Màn dựng đứng (`igam3-screen orientation portrait`) thì Vietnam Theme vẽ ở cỡ 320x480 và thay khối mạng bằng mức dùng
+gói Claude: phiên 5 giờ và cả tuần, kèm thời gian còn lại tới lúc đặt lại (như lệnh `/usage` của Claude Code), cùng số
+token AI hôm nay (Claude Code, Codex). Trên macOS, chương trình dùng phiên đăng nhập Claude Code lưu trong Keychain:
+chỉ đọc, không làm mới, không gửi đi đâu ngoài Anthropic. Khi phiên hết hạn, màn nhắc mở Claude Code để nó tự gia hạn.
+
 Pha Mặt Trăng tính theo thuật toán của Jean Meeus (trăng non, trăng tròn chính xác tới phút). Trên giao diện web có mục
 **Vietnam Theme** với ảnh xem trước trực tiếp, chỗ đặt logo và nút dùng ngay.
 
@@ -435,9 +444,11 @@ Trên máy Ubuntu đã cài và chạy ổn, tăng số trong `VERSION` rồi ch
 bash packaging/build.sh
 ```
 
-Lệnh này tạo `dist/igam3-screen-installer-<VERSION>.run` (Linux, kèm thư viện) và `dist/igam3-screen-windows-<VERSION>.zip`.
-Đưa hai file đó lên một bản phát hành trên GitHub (Releases), ví dụ bằng
-[GitHub CLI](https://cli.github.com/): `gh release create v1.6.0 dist/*`.
+Lệnh này tạo `dist/igam3-screen-installer-<VERSION>.run` (Linux, kèm thư viện), `dist/igam3-screen-macos-<VERSION>.tar.gz`
+và `dist/igam3-screen-windows-<VERSION>.zip`. Đưa các file đó lên một bản phát hành trên GitHub (Releases), ví dụ bằng
+[GitHub CLI](https://cli.github.com/): `gh release create v1.7.0 dist/*`.
+Đóng gói từ máy Mac thì chạy trong container Ubuntu (`docker run --platform linux/amd64 ubuntu:24.04`), vì file `.run`
+chứa thư viện cho Linux.
 
 ## Giấy phép và ghi công
 

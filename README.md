@@ -110,6 +110,10 @@ git clone https://github.com/nguyenduchoai/igam3-screen.git
 bash igam3-screen/install-macos.sh
 ```
 
+Without git: download `igam3-screen-macos-<version>.tar.gz` from
+[Releases](https://github.com/nguyenduchoai/igam3-screen/releases/latest), then
+`tar xzf igam3-screen-macos-*.tar.gz && bash igam3-screen/install-macos.sh`.
+
 No `sudo`. It needs Python 3.11 to 3.14 and libusb (`brew install python@3.13 libusb`), and the Internet for the
 libraries. On macOS the screen is driven straight over USB (`USB_BULK: true` in `app/config.yaml`): through the serial
 port the pictures come out sheared, because macOS splits the data into USB packets differently from what this screen
@@ -301,6 +305,12 @@ igam3-screen mode vietnam            # or: igam3-screen vietnam
 igam3-screen logo my-logo.png        # small logo in the corner, on a cream plate; --none removes it
 ```
 
+On a screen standing upright (`igam3-screen orientation portrait`) the Vietnam Theme is drawn at 320x480 and, instead
+of the network, shows how much of the Claude subscription is used: the 5-hour session and the week, with the time left
+before each resets (as `/usage` in Claude Code), and the AI tokens of today (Claude Code, Codex). On macOS it uses the
+sign-in that Claude Code keeps in the Keychain: read only, never refreshed, sent nowhere but to Anthropic. When it has
+expired, the panel asks to open Claude Code, which renews it.
+
 The moon phase comes from the algorithms of Jean Meeus (new and full moons to the minute). The web panel has a
 **Vietnam Theme** section with a live preview, the logo and a button to use it.
 
@@ -446,9 +456,11 @@ On an Ubuntu computer where igam3-screen is installed and works, raise the numbe
 bash packaging/build.sh
 ```
 
-This makes `dist/igam3-screen-installer-<VERSION>.run` (Linux, libraries included) and
-`dist/igam3-screen-windows-<VERSION>.zip`. Publish both as a GitHub release, for example with the
-[GitHub CLI](https://cli.github.com/): `gh release create v1.6.0 dist/*`.
+This makes `dist/igam3-screen-installer-<VERSION>.run` (Linux, libraries included),
+`dist/igam3-screen-macos-<VERSION>.tar.gz` and `dist/igam3-screen-windows-<VERSION>.zip`. Publish them as a GitHub
+release, for example with the [GitHub CLI](https://cli.github.com/): `gh release create v1.7.0 dist/*`.
+From a Mac, build inside an Ubuntu container (`docker run --platform linux/amd64 ubuntu:24.04`): the `.run` bundles
+Linux libraries.
 
 ## License and credits
 

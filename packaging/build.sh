@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds igam3-screen. Run it on an Ubuntu computer where it is installed and works (it needs the .venv of that install):
 #   bash packaging/build.sh             -> dist/igam3-screen-installer-<VERSION>.run  (Linux, no Internet needed)
+#                                         dist/igam3-screen-macos-<VERSION>.tar.gz   (macOS, libraries downloaded at install)
 #                                         dist/igam3-screen-windows-<VERSION>.zip    (Windows, experimental)
 #   bash packaging/build.sh repo FOLDER -> clean source tree for GitHub (nothing that belongs to this computer)
 set -euo pipefail
@@ -72,6 +73,9 @@ echo "==> igam3-screen $VERSION"
 stage "$STAGE"
 mkdir -p "$ROOT/dist"
 
+echo "==> macOS package (.tar.gz, libraries downloaded at install)"
+tar -C "$WORK" -czf "$ROOT/dist/igam3-screen-macos-$VERSION.tar.gz" igam3-screen
+
 echo "==> Windows package (.zip, libraries downloaded at install)"
 "$PY" "$ROOT/packaging/make_zip.py" "$WORK" "$ROOT/dist/igam3-screen-windows-$VERSION.zip"
 
@@ -85,4 +89,5 @@ cat "$ROOT/packaging/selfextract.sh" "$WORK/payload.tar.gz" > "$OUT"
 chmod +x "$OUT"
 
 echo "Done:"
-ls -lh "$ROOT/dist/igam3-screen-installer-$VERSION.run" "$ROOT/dist/igam3-screen-windows-$VERSION.zip" | awk '{print "  " $5 "  " $9}'
+ls -lh "$ROOT/dist/igam3-screen-installer-$VERSION.run" "$ROOT/dist/igam3-screen-macos-$VERSION.tar.gz" \
+    "$ROOT/dist/igam3-screen-windows-$VERSION.zip" | awk '{print "  " $5 "  " $9}'
