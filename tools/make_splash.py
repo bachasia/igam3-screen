@@ -98,3 +98,19 @@ def make_splash(title, subtitle="", footer="", photo=None, logo=None):
         text, fnt = _fit(d, footer, "roboto/Roboto-Regular.ttf", 17, W - 2 * MARGIN, 11)
         d.text((MARGIN + 2, 280), text, font=fnt, fill=(226, 232, 240), anchor="ls")
     return img
+
+
+def app_icon(size=1024):
+    """Icon of the macOS application: the small screen with its three gauges, on the dark dashboard background"""
+    u = size / 1024
+    icon = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(icon)
+    d.rounded_rectangle([int(100 * u), int(100 * u), int(924 * u), int(924 * u)], radius=int(185 * u), fill=(14, 20, 34))
+    d.rounded_rectangle([int(190 * u), int(300 * u), int(834 * u), int(724 * u)], radius=int(44 * u),
+                        fill=(18, 25, 40), outline=(36, 50, 76), width=max(1, int(10 * u)))
+    for i, (color, percent) in enumerate((((34, 211, 238), 70), ((167, 139, 250), 45), ((251, 191, 36), 85))):
+        cx, cy, r = int((322 + i * 190) * u), int(512 * u), int(70 * u)
+        box, width = [cx - r, cy - r, cx + r, cy + r], max(1, int(20 * u))
+        d.arc(box, 135, 45, fill=(38, 50, 72), width=width)
+        d.arc(box, 135, 135 + 270 * percent // 100, fill=color, width=width)
+    return icon

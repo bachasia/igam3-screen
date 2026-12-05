@@ -49,7 +49,7 @@ management tools and installers made for the iGam3.
 |---|---|
 | Computer | iGam3 M1 (Intel N100, 16 GB RAM, 512 GB SSD). Other mini PCs with the same screen work too |
 | Screen | Turing Smart Screen 3.5" / TURZX "UsbMonitor", USB `1a86:5722`, 320×480, "revision A" |
-| System | Ubuntu (tested on Ubuntu 26.04, Python 3.14). Windows 10/11: **experimental** |
+| System | Ubuntu (tested on Ubuntu 26.04, Python 3.14). macOS (tested on Apple Silicon, Python 3.12). Windows 10/11: **experimental** |
 
 Check that the computer has this screen (Ubuntu):
 
@@ -100,6 +100,36 @@ bash igam3-screen/install.sh
   - installs `python3-tk` for the configuration window of turing-smart-screen-python.
 
 Other options: `--skip-root` (skip the sudo step), `--skip-service` (only copy the program and prepare Python), `--help`.
+
+## Install on macOS
+
+Plug the 3.5" screen into the Mac (Apple Silicon or Intel, macOS 12 or later), then:
+
+```bash
+git clone https://github.com/nguyenduchoai/igam3-screen.git
+bash igam3-screen/install-macos.sh
+```
+
+No `sudo`. It needs Python 3.11 to 3.14 and libusb (`brew install python@3.13 libusb`), and the Internet for the
+libraries. On macOS the screen is driven straight over USB (`USB_BULK: true` in `app/config.yaml`): through the serial
+port the pictures come out sheared, because macOS splits the data into USB packets differently from what this screen
+reads. If the picture is still broken after installing, unplug the screen and plug it back in once. The installer:
+- copies the program into `~/igam3-screen` and creates its own Python environment;
+- creates the **iGam3 Screen** application in `/Applications` (opens the web panel) and the `igam3-screen` command;
+- installs a launchd agent so the screen starts at every login. Log: `~/Library/Logs/igam3-screen.log`.
+
+On a Mac the dashboard has one more block, **AI tokens**: the tokens **Claude Code** and **Codex** used today on this
+computer (input + output + cache), read from the logs of both tools in `~/.claude/projects` and `~/.codex/sessions`.
+Only numbers are read, nothing leaves the computer. The bottom row of the dashboard has room for two of the three
+blocks Network, System, AI tokens:
+
+```bash
+igam3-screen blocks ai=on system=off      # this block can be turned on on Ubuntu and Windows too
+```
+
+Differences from Ubuntu: no console mode, no Ctrl+Alt+Q shortcut (use `igam3-screen qr`), no watching of systemd
+services and no "Shutting down…" screen. The chip temperature is read on Apple Silicon. Upside down: run
+`igam3-screen rotate`. Uninstall: `bash ~/igam3-screen/uninstall.sh`.
 
 ## Install on Windows (experimental)
 
@@ -175,6 +205,7 @@ igam3-screen themes                         # 38 other 3.5" themes
 igam3-screen theme LandscapeEarth
 igam3-screen brightness 50                  # 0-100 (this screen gets hot when very bright)
 igam3-screen rotate                         # rotate 180°
+igam3-screen orientation portrait           # portrait 320×480 dashboard for a screen standing upright (landscape: lying)
 ```
 
 With every data block off and the clock on, the screen becomes a big clock.

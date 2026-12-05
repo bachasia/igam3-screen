@@ -107,13 +107,15 @@ class ExampleCustomTextOnlyData(CustomDataSource):
 # ---------------------------------------------------------------------------------------------------------------------
 import os
 import socket
+import sys
 import time
 from pathlib import Path
 
 import psutil
 
 psutil.cpu_percent(interval=None)  # the first call always returns 0.0: take it now, not on screen
-SYSTEM_DISK = Path.home().anchor if os.name == "nt" else "/"  # C:\ on Windows
+# C:\ on Windows; on macOS "/" is the small read-only system volume, the files are on the data volume
+SYSTEM_DISK = Path.home().anchor if os.name == "nt" else "/System/Volumes/Data" if sys.platform == "darwin" else "/"
 # Vietnamese or English: set by igam3-screen (IGAM3_LANG), else the language of the system
 VI = os.environ.get("IGAM3_LANG", "vi" if os.environ.get("LANG", "").lower().startswith("vi") else "en") == "vi"
 
@@ -275,6 +277,9 @@ class Igam3CpuTemp(CustomDataSource):
 
     def as_string(self) -> str:
         try:
+            if sys.platform == "darwin":
+                import macos_sensors  # tools/, next to the igam3-screen program that runs this dashboard
+                return f"{macos_sensors.cpu_temperature():.0f}°C"
             temps = psutil.sensors_temperatures()
             entries = temps.get("coretemp") or next(iter(temps.values()))
             return f"{entries[0].current:.0f}°C"
@@ -330,6 +335,37 @@ class Igam3Ping(CustomDataSource):
         if delay is None or delay is False:
             return "Mất kết nối" if VI else "No connection"
         return f"{delay:.0f} ms"
+
+    def last_values(self) -> List[float]:
+        pass
+
+
+def _ai_tokens_today(tool):
+    try:
+        import ai_tokens  # tools/, next to the igam3-screen program that runs this dashboard
+        return ai_tokens.short(ai_tokens.today(tool))
+    except Exception:
+        return "-"
+
+
+class Igam3AiClaude(CustomDataSource):
+    # Tokens used today by Claude Code on this computer (read from its logs by a background thread: instant here)
+    def as_numeric(self) -> float:
+        pass
+
+    def as_string(self) -> str:
+        return _ai_tokens_today("claude")
+
+    def last_values(self) -> List[float]:
+        pass
+
+
+class Igam3AiCodex(CustomDataSource):
+    def as_numeric(self) -> float:
+        pass
+
+    def as_string(self) -> str:
+        return _ai_tokens_today("codex")
 
     def last_values(self) -> List[float]:
         pass

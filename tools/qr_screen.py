@@ -2,6 +2,7 @@
 # Used by the "QR code" main screen, "igam3-screen qr" (shortcut Ctrl+Alt+Q) and the waiting screen of the console mode.
 
 import os
+import sys
 from pathlib import Path
 
 import qrcode
@@ -17,6 +18,8 @@ CYAN, WARN, CARD_EDGE = (34, 211, 238), (251, 191, 36), (36, 50, 76)
 
 
 def shortcuts():
+    if sys.platform == "darwin":
+        return []  # macOS: no system-wide shortcut, no text console
     keys = [("Ctrl+Alt+Q", tr("Hiện mã QR này", "This QR code"))]
     if os.name != "nt":
         keys += [("Ctrl+Alt+F3", tr("Dòng lệnh (tty3)", "Console (tty3)")), ("Ctrl+Alt+F2", tr("Về desktop", "Back to desktop"))]
@@ -95,7 +98,8 @@ def make_qr_screen(ip, port, lan_on, title):
     for i, line in enumerate(lines):
         d.text((tx, 142 + i * 17), line, font=fit(d, line, "roboto/Roboto-Regular.ttf", 12, tw), fill=color, anchor="lt")
 
-    d.text((tx, 192), tr("PHÍM TẮT", "SHORTCUTS"), font=font("roboto/Roboto-Bold.ttf", 10), fill=MUTED, anchor="lt")
+    if shortcuts():
+        d.text((tx, 192), tr("PHÍM TẮT", "SHORTCUTS"), font=font("roboto/Roboto-Bold.ttf", 10), fill=MUTED, anchor="lt")
     key_font, desc_font = font("jetbrains-mono/JetBrainsMono-Bold.ttf", 11), font("roboto/Roboto-Regular.ttf", 12)
     for i, (key, desc) in enumerate(shortcuts()):
         y = 210 + i * 20

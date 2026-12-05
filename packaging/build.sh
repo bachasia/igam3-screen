@@ -17,7 +17,7 @@ stage() {
     local dest="$1"
     mkdir -p "$dest/tools"
     cp -a "$ROOT"/{README.md,README.vi.md,VERSION,LICENSE,NOTICE,requirements.txt,requirements.lock} "$dest/"
-    cp -a "$ROOT"/{igam3-screen,igam3-screen.cmd,setup-root.sh,install.sh,uninstall.sh} "$dest/"
+    cp -a "$ROOT"/{igam3-screen,igam3-screen.cmd,setup-root.sh,install.sh,install-macos.sh,uninstall.sh} "$dest/"
     cp -a "$ROOT"/{install-windows.ps1,install-windows.cmd,uninstall-windows.ps1} "$dest/"
     cp -a "$ROOT"/{systemd,examples} "$dest/"
     cp -a "$ROOT"/tools/*.py "$ROOT"/tools/*.json "$ROOT/tools/web" "$dest/tools/"

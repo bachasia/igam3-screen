@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Generates background.png + theme.yaml for the "iGam3" theme (Turing Smart Screen 3.5", landscape 480x320).
+# Generates background.png + theme.yaml for the "iGam3" theme (Turing Smart Screen 3.5", landscape 480x320, or
+# portrait 320x480 for a screen that stands upright).
 # Layout coordinates live only here, so the background and the live values always line up.
 # Header text, background photo and the blocks switched on come from custom.yaml
 # (edited by 'igam3-screen title / background / blocks' or the web panel).
@@ -8,6 +9,7 @@
 # Labels are Vietnamese or English: 'igam3-screen' passes its language, a standalone run uses IGAM3_LANG / LANG.
 
 import os
+import sys
 from pathlib import Path
 
 import yaml
@@ -26,10 +28,16 @@ BLOCKS = {
     "ssd": ("SSD", "SSD"),
     "network": ("Mạng", "Network"),
     "system": ("Hệ thống", "System"),
+    "ai": ("Token AI", "AI tokens"),
 }
+DEFAULT_OFF = ("ai",)  # added after the first versions: existing dashboards keep their layout
+BOTTOM_BLOCKS = ("network", "system", "ai")  # panels of the bottom row, which has room for two of them
+BOTTOM_MAX = 2
 LABELS = {  # words drawn on the dashboard
     "network": ("MẠNG", "NETWORK"),
     "system": ("HỆ THỐNG", "SYSTEM"),
+    "ai": ("TOKEN AI", "AI TOKENS"),
+    "today": ("hôm nay", "today"),
     "uptime": ("Thời gian chạy", "Uptime"),
     "ping": ("Ping", "Ping"),
 }
@@ -53,7 +61,7 @@ def label(key, lang):
     return LABELS[key][0 if lang == "vi" else 1]
 
 
-W, H = 480, 320
+SIZES = {"landscape": (480, 320), "portrait": (320, 480)}
 SS = 4  # supersampling factor for smooth shapes
 
 # Palette
@@ -86,11 +94,13 @@ PHOTO_PANEL_ALPHA = 205
 # Layout
 MARGIN = 12
 HEADER_DIVIDER_Y = 49
-BODY_TOP, BODY_BOTTOM = 57, 308
+BODY_TOP, BODY_BOTTOM_MARGIN = 57, 12
 ROW_GAP, COL_GAP = 8, 6
 GAUGE_PANEL_H, BOTTOM_PANEL_H = 139, 104
 BOTTOM_PAIR_WIDTHS = (228, 222)  # network + system side by side
 GAUGE_DY, GAUGE_R, GAUGE_W = 77, 41, 8
+NARROW_GAUGE_PANEL, NARROW_GAUGE_R = 136, 36  # three gauges side by side in portrait: smaller gauge and texts
+HEADER_CLOCK_W = {"landscape": 140, "portrait": 92}
 
 GAUGES = [
     # block, title, accent colour, custom data class drawn as the gauge (subtitles come from hardware_labels())
@@ -101,24 +111,35 @@ GAUGES = [
 RAM_SIZES_GB = (1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256)
 
 
+def macos_sensors():
+    tools = str(THEME_DIR.parents[3] / "tools")
+    if tools not in sys.path:
+        sys.path.append(tools)
+    import macos_sensors as module
+    return module
+
+
 def hardware_labels():
     """Subtitles of the CPU / RAM / SSD panels, read from the machine the theme is generated on"""
     import re
     import psutil
     labels = {"cpu": "", "ram": "", "ssd": ""}
     try:
-        if os.name == "nt":
+        if sys.platform == "darwin":
+            name = macos_sensors().cpu_name()
+        elif os.name == "nt":
             import winreg
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
                 name = winreg.QueryValueEx(key, "ProcessorNameString")[0]
         else:
             with open("/proc/cpuinfo", encoding="utf8") as f:
                 name = next(line.split(":", 1)[1] for line in f if line.startswith("model name"))
-        name = re.sub(r"\((R|TM)\)|\bCPU\b|\bProcessor\b|\d+-Core|@.*$|with .*$", "", name, flags=re.I)
+        name = re.sub(r"\((R|TM)\)|\bCPU\b|\bProcessor\b|\d+-Core|@.*$|with .*$|^Apple ", "", name, flags=re.I)
         labels["cpu"] = " ".join(name.split())
     except (OSError, StopIteration):
         pass
-    gb = psutil.virtual_memory().total / 1e9  # usable memory is a bit below the installed size
+    # Linux and Windows report the usable memory, a bit below the installed size; macOS the installed size itself
+    gb = psutil.virtual_memory().total / (2 ** 30 if sys.platform == "darwin" else 1e9)
     labels["ram"] = f"{next((s for s in RAM_SIZES_GB if s >= gb), round(gb))} GB"
     try:
         # Whole disk that holds the system, not just its partition (Linux)
@@ -127,7 +148,8 @@ def hardware_labels():
         disk = block.resolve().parent.name if (block / "partition").exists() else block.name
         size = int((Path("/sys/class/block") / disk / "size").read_text()) * 512
     except (OSError, StopIteration, ValueError):
-        size = psutil.disk_usage(Path.home().anchor if os.name == "nt" else "/").total
+        size = (sys.platform == "darwin" and macos_sensors().system_disk_bytes()) or \
+            psutil.disk_usage(Path.home().anchor if os.name == "nt" else "/").total
     gb = size / 1e9
     labels["ssd"] = f"{gb / 1000:.1f}".rstrip("0").rstrip(".") + " TB" if gb >= 1000 else f"{round(gb)} GB"
     return labels
@@ -142,34 +164,44 @@ def rgb(c):
 
 
 def load_custom():
-    custom = {"title": DEFAULT_TITLE, "tag": DEFAULT_TAG, "background": "", "blocks": {k: True for k in BLOCKS}}
+    custom = {"title": DEFAULT_TITLE, "tag": DEFAULT_TAG, "background": "", "orientation": "landscape",
+              "blocks": {k: k not in DEFAULT_OFF for k in BLOCKS}}
     if CUSTOM_FILE.is_file():
         with open(CUSTOM_FILE, encoding="utf8") as f:
             data = yaml.safe_load(f) or {}
         for key in ("title", "tag", "background"):
             if data.get(key) is not None and data[key] != OLD_DEFAULTS.get(key):
                 custom[key] = str(data[key])
+        if data.get("orientation") in SIZES:
+            custom["orientation"] = data["orientation"]
         for key, on in (data.get("blocks") or {}).items():
             if key in BLOCKS:
                 custom["blocks"][key] = bool(on)
     return custom
 
 
-def compute_layout(blocks):
-    """Panels of the visible blocks: rows share the body height, panels share their row width"""
+def compute_layout(blocks, orientation="landscape"):
+    """Panels of the visible blocks: rows share the body height, panels share their row width.
+    Portrait: the bottom panels are stacked, each as wide as the screen"""
+    W, H = SIZES[orientation]
+    portrait = orientation == "portrait"
     gauges = [g for g in GAUGES if blocks[g[0]]]
-    bottoms = [key for key in ("network", "system") if blocks[key]]
-    rows = ([GAUGE_PANEL_H] if gauges else []) + ([BOTTOM_PANEL_H] if bottoms else [])
-    y = BODY_TOP + (BODY_BOTTOM - BODY_TOP - sum(rows) - ROW_GAP * (len(rows) - 1)) // 2
-    layout = {"gauges": [], "bottoms": []}
+    bottoms = [key for key in BOTTOM_BLOCKS if blocks[key]][:BOTTOM_MAX]
+    bottom_rows = len(bottoms) if portrait else min(len(bottoms), 1)
+    rows = ([GAUGE_PANEL_H] if gauges else []) + [BOTTOM_PANEL_H] * bottom_rows
+    y = BODY_TOP + (H - BODY_BOTTOM_MARGIN - BODY_TOP - sum(rows) - ROW_GAP * (len(rows) - 1)) // 2
+    layout = {"gauges": [], "bottoms": [], "orientation": orientation, "size": (W, H)}
     if gauges:
         w = (W - 2 * MARGIN - COL_GAP * (len(gauges) - 1)) // len(gauges)
         layout["gauges"] = [(g, MARGIN + i * (w + COL_GAP), y, w) for i, g in enumerate(gauges)]
         y += GAUGE_PANEL_H + ROW_GAP
     x = MARGIN
-    for key, w in zip(bottoms, BOTTOM_PAIR_WIDTHS if len(bottoms) == 2 else (W - 2 * MARGIN,)):
+    for key, w in zip(bottoms, BOTTOM_PAIR_WIDTHS if len(bottoms) == 2 and not portrait else [W - 2 * MARGIN] * 2):
         layout["bottoms"].append((key, x, y, w))
-        x += w + COL_GAP
+        if portrait:
+            y += BOTTOM_PANEL_H + ROW_GAP
+        else:
+            x += w + COL_GAP
     # Nothing but the clock left: show it big in the middle instead of in the header
     layout["big_clock"] = blocks["clock"] and not gauges and not bottoms
     layout["header_clock"] = blocks["clock"] and not layout["big_clock"]
@@ -188,8 +220,9 @@ def fit_text(draw, text, name, size, max_w, min_size):
     return text, fnt
 
 
-def base_layer(custom):
+def base_layer(custom, size):
     """(RGB image at SS resolution, panel alpha): background photo if configured, else the dark gradient"""
+    W, H = size
     photo = THEME_DIR / custom["background"] if custom["background"] else None
     if photo and photo.is_file():
         img = ImageOps.fit(ImageOps.exif_transpose(Image.open(photo)).convert("RGB"), (W * SS, H * SS), Image.LANCZOS)
@@ -222,7 +255,8 @@ def draw_header(d, title, tag, max_x):
 
 def draw_background(custom, layout, lang="vi"):
     # Shapes at SS x resolution on a transparent layer, composited over the base, then downscaled for anti-aliasing
-    base, panel_alpha = base_layer(custom)
+    W, H = layout["size"]
+    base, panel_alpha = base_layer(custom, layout["size"])
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(overlay)
     if panel_alpha < 255:
@@ -245,7 +279,8 @@ def draw_background(custom, layout, lang="vi"):
     img = big.resize((W, H), Image.LANCZOS)
     d = ImageDraw.Draw(img)
 
-    draw_header(d, custom["title"], custom["tag"], 318 if layout["header_clock"] else W - 14)
+    draw_header(d, custom["title"], custom["tag"],
+                W - 22 - HEADER_CLOCK_W[layout["orientation"]] if layout["header_clock"] else W - 14)
 
     labels = hardware_labels() if layout["gauges"] else {}
     for (key, title, accent, _), x, y, w in layout["gauges"]:
@@ -262,6 +297,11 @@ def draw_background(custom, layout, lang="vi"):
                 d.text((x + 12, cy), name, font=font(ROBOTO_MEDIUM, 12), fill=SUB, anchor="lm")
                 d.text((x + 54, cy), "↓", font=font(MONO_BOLD, 12), fill=BLUE, anchor="lm")
                 d.text((x + w - 90, cy), "↑", font=font(MONO_BOLD, 12), fill=GREEN, anchor="lm")
+        elif key == "ai":
+            d.text((x + 12, y + 9), label("ai", lang), font=font(ROBOTO_BOLD, 12), fill=ORANGE, anchor="lt")
+            d.text((x + w - 12, y + 10), label("today", lang), font=font(ROBOTO, 10), fill=MUTED, anchor="rt")
+            d.text((x + 12, row1), "Claude Code", font=font(ROBOTO_MEDIUM, 12), fill=SUB, anchor="lm")
+            d.text((x + 12, row2), "Codex", font=font(ROBOTO_MEDIUM, 12), fill=SUB, anchor="lm")
         else:
             d.text((x + 12, y + 9), label("system", lang), font=font(ROBOTO_BOLD, 12), fill=GREEN, anchor="lt")
             d.text((x + 12, row1), label("uptime", lang), font=font(ROBOTO_MEDIUM, 12), fill=SUB, anchor="lm")
@@ -282,14 +322,14 @@ def custom_text(name, x, y, w, h, fnt, size, color, anchor):
     return f"    {name}:\n      TEXT:\n        SHOW: True\n" + text_block(x, y, w, h, fnt, size, color, anchor)
 
 
-def custom_gauge(name, cx, cy, accent):
+def custom_gauge(name, cx, cy, accent, radius=GAUGE_R):
     return (f"    {name}:\n      RADIAL:\n        SHOW: True\n"
             f"        X: {cx}\n        Y: {cy}\n"
-            f"        RADIUS: {GAUGE_R}\n        WIDTH: {GAUGE_W}\n        MIN_VALUE: 0\n        MAX_VALUE: 100\n"
+            f"        RADIUS: {radius}\n        WIDTH: {GAUGE_W}\n        MIN_VALUE: 0\n        MAX_VALUE: 100\n"
             f"        ANGLE_START: 135\n        ANGLE_END: 45\n        ANGLE_STEPS: 1\n        ANGLE_SEP: 0\n"
             f"        CLOCKWISE: True\n        BAR_COLOR: {rgb(accent)}\n"
             f"        DRAW_BAR_BACKGROUND: True\n        BAR_BACKGROUND_COLOR: {rgb(TRACK)}\n"
-            f"        SHOW_TEXT: True\n        FONT: {MONO_BOLD}\n        FONT_SIZE: 18\n"
+            f"        SHOW_TEXT: True\n        FONT: {MONO_BOLD}\n        FONT_SIZE: {18 if radius >= GAUGE_R else 16}\n"
             f"        FONT_COLOR: {rgb(TEXT)}\n        BACKGROUND_IMAGE: background.png\n")
 
 
@@ -299,12 +339,16 @@ def net_rate(direction, x, cy):
 
 
 def date_section(layout, lang):
+    W, H = layout["size"]
+    portrait = layout["orientation"] == "portrait"
     if layout["big_clock"]:
-        day = text_block(MARGIN, 190, W - 2 * MARGIN, 26, ROBOTO, 20, SUB, "mm")
-        hour = text_block(MARGIN, 110, W - 2 * MARGIN, 70, MONO_BOLD, 64, TEXT, "mm")
+        day = text_block(MARGIN, H // 2 + 30, W - 2 * MARGIN, 26, ROBOTO, 20, SUB, "mm")
+        hour = text_block(MARGIN, H // 2 - 50, W - 2 * MARGIN, 70, MONO_BOLD, 56 if portrait else 64, TEXT, "mm")
     else:
-        day = text_block(236, 31, 230, 13, ROBOTO, 11, SUB, "rm")
-        hour = text_block(326, 5, 140, 24, MONO_BOLD, 20, TEXT, "rm")
+        clock_w = HEADER_CLOCK_W[layout["orientation"]]
+        day_w = 150 if portrait else 230  # portrait: the hostname shares this line
+        day = text_block(W - 14 - day_w, 31, day_w, 13, ROBOTO, 11, SUB, "rm")
+        hour = text_block(W - 14 - clock_w, 5, clock_w, 24, MONO_BOLD, 16 if portrait else 20, TEXT, "rm")
     return (f"  DATE:\n    INTERVAL: 1\n"
             f"    DAY:\n      TEXT:\n        SHOW: True\n        FORMAT: \"{DATE_FORMATS[lang]}\"\n{day}"
             f"    HOUR:\n      TEXT:\n        SHOW: True\n        FORMAT: \"HH:mm:ss\"\n{hour}")
@@ -312,6 +356,7 @@ def date_section(layout, lang):
 
 def write_theme_yaml(custom, layout, lang="vi"):
     blocks = custom["blocks"]
+    W, H = layout["size"]
     stats = []
     if blocks["clock"]:
         stats.append(date_section(layout, lang))
@@ -319,16 +364,18 @@ def write_theme_yaml(custom, layout, lang="vi"):
     gauges, texts = [], []
     for (key, _, accent, cls), x, y, w in layout["gauges"]:
         cx, below_y = x + w // 2, y + 121
-        gauges.append(custom_gauge(cls, cx, y + GAUGE_DY, accent))
+        narrow = w < NARROW_GAUGE_PANEL
+        half, size = (44, 9) if narrow else (64, 11)  # width of half the line under the gauge, size of its text
+        gauges.append(custom_gauge(cls, cx, y + GAUGE_DY, accent, NARROW_GAUGE_R if narrow else GAUGE_R))
         if key == "cpu":
-            texts.append(custom_text("Igam3CpuTemp", cx - 66, below_y, 64, 14, MONO_BOLD, 12, ORANGE, "mm"))
-            texts.append(custom_text("Igam3CpuFreq", cx + 2, below_y, 64, 14, MONO_BOLD, 11, SUB, "mm"))
+            texts.append(custom_text("Igam3CpuTemp", cx - half - 2, below_y, half, 14, MONO_BOLD, 12, ORANGE, "mm"))
+            texts.append(custom_text("Igam3CpuFreq", cx + 2, below_y, half, 14, MONO_BOLD, size, SUB, "mm"))
         else:
             texts.append(custom_text("Igam3RamText" if key == "ram" else "Igam3DiskText",
-                                     cx - 66, below_y, 132, 14, MONO_BOLD, 11, SUB, "mm"))
+                                     cx - half - 2, below_y, 2 * half + 4, 14, MONO_BOLD, size, SUB, "mm"))
     if blocks["hostname"]:
-        texts.append(custom_text("Igam3Hostname", 14, 31, 220 if layout["header_clock"] else W - 28, 13,
-                                 ROBOTO, 11, SUB, "lm"))
+        hostname_w = W - 28 if not layout["header_clock"] else 136 if layout["orientation"] == "portrait" else 220
+        texts.append(custom_text("Igam3Hostname", 14, 31, hostname_w, 13, ROBOTO, 11, SUB, "lm"))
     for key, x, y, w in layout["bottoms"]:
         row1, row2 = y + 42, y + 76
         if key == "network":
@@ -336,19 +383,22 @@ def write_theme_yaml(custom, layout, lang="vi"):
             stats.append(f"  NET:\n    INTERVAL: 2\n"
                          f"    WLO:\n{net_rate('DOWNLOAD', x + 62, row1)}{net_rate('UPLOAD', x + w - 82, row1)}"
                          f"    ETH:\n{net_rate('DOWNLOAD', x + 62, row2)}{net_rate('UPLOAD', x + w - 82, row2)}")
+        elif key == "ai":
+            texts.append(custom_text("Igam3AiClaude", x + w - 102, row1 - 8, 90, 16, MONO_BOLD, 12, TEXT, "rm"))
+            texts.append(custom_text("Igam3AiCodex", x + w - 102, row2 - 8, 90, 16, MONO_BOLD, 12, TEXT, "rm"))
         else:
             texts.append(custom_text("Igam3Uptime", x + w - 118, row1 - 8, 106, 16, MONO_BOLD, 12, TEXT, "rm"))
             texts.append(custom_text("Igam3Ping", x + w - 118, row2 - 8, 106, 16, MONO_BOLD, 12, TEXT, "rm"))
     if gauges or texts:
         stats.append("  CUSTOM:\n    INTERVAL: 3\n" + "".join(gauges + texts))
 
-    y = f"""# Dashboard for the built-in Turing Smart Screen 3.5" (480x320 landscape)
+    y = f"""# Dashboard for the built-in Turing Smart Screen 3.5" ({W}x{H} {layout["orientation"]})
 # GENERATED by make_theme.py from custom.yaml: change those rather than editing this file by hand
 author: "@nguyenduchoai"
 
 display:
   DISPLAY_SIZE: 3.5"
-  DISPLAY_ORIENTATION: landscape
+  DISPLAY_ORIENTATION: {layout["orientation"]}
   DISPLAY_RGB_LED: {rgb(CYAN)}
 
 static_images:
@@ -366,7 +416,7 @@ STATS:
 
 if __name__ == "__main__":
     custom = load_custom()
-    layout = compute_layout(custom["blocks"])
+    layout = compute_layout(custom["blocks"], custom["orientation"])
     language = current_language()
     draw_background(custom, layout, language)
     write_theme_yaml(custom, layout, language)

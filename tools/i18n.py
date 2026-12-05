@@ -16,6 +16,9 @@ def system_language():
         value = os.environ.get(var)
         if value:
             return "vi" if value.lower().startswith("vi") else "en"
+    if sys.platform == "darwin":  # programs started by launchd or Finder have no LANG variable
+        import macos_sensors
+        return macos_sensors.system_language()
     if sys.platform == "win32":
         try:
             import ctypes

@@ -1,7 +1,7 @@
 # "Vietnam Theme": a main screen in lacquer red and gold with a Đông Sơn bronze drum in the background: time, solar
 # and lunar dates (can chi, lunar holidays), the moonphase window of Swiss watches, the weather, and every system value
-# (CPU, RAM, SSD, GPU, network, uptime, ping), plus an optional small logo. Drawn at 480x320; only the parts of the
-# picture that change are sent to the screen.
+# (CPU, RAM, SSD, GPU, network, uptime, ping), plus an optional small logo. Drawn at 480x320, or 320x480 for a screen
+# standing upright (vietnam_portrait.py); only the parts of the picture that change are sent to the screen.
 
 import datetime
 import math
@@ -16,6 +16,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont
 import i18n
 import lunar
 import moon
+import screen_events
 import weather
 from i18n import tr
 
@@ -218,19 +219,14 @@ class Stats:
 
     def read(self):
         v = {"cpu": psutil.cpu_percent(interval=None)}
-        try:
-            entries = psutil.sensors_temperatures().get("coretemp") or []
-            package = [e.current for e in entries if e.label.lower().startswith("package")] or [e.current for e in entries]
-            v["cpu_temp"] = max(package) if package else None
-        except (AttributeError, OSError):
-            v["cpu_temp"] = None
+        v["cpu_temp"] = screen_events.cpu_temperature()
         try:
             v["cpu_freq"] = psutil.cpu_freq().current / 1000
         except (AttributeError, OSError, TypeError):
             v["cpu_freq"] = None
         memory = psutil.virtual_memory()
         v["ram"], v["ram_used"], v["ram_total"] = memory.percent, (memory.total - memory.available) / 1024 ** 3, memory.total / 1024 ** 3
-        disk = psutil.disk_usage(Path.home().anchor if Path.home().anchor != "" else "/")
+        disk = psutil.disk_usage(screen_events.SYSTEM_DISK)
         v["ssd"], v["ssd_used"], v["ssd_total"] = disk.percent, disk.used / 1024 ** 3, disk.total / 1024 ** 3
         v["gpu"] = None
         if self.gpu:
@@ -257,7 +253,36 @@ class Stats:
 
 # ---------------------------------------------------------------- picture
 
+def solar_text(now, vi):
+    return f"{WEEKDAYS_VI[now.weekday()]}, {now:%d/%m/%Y}" if vi else \
+        f"{WEEKDAYS_EN[now.weekday()]}, {now.day} {MONTHS_EN[now.month - 1]} {now.year}"
+
+
+def lunar_texts(now, vi):
+    """(lunar date, holiday or 1st / 15th of the month or None, can chi of the day and month)"""
+    lday, lmonth, lyear, leap = lunar.solar_to_lunar(now.day, now.month, now.year)
+    month_name = MONTHS_VI[lmonth - 1] + (" nhuận" if leap else "")
+    text = f"{lday} tháng {month_name} · {lunar.year_name(lyear)}" if vi else \
+        f"Lunar {lday}/{lmonth}{' (leap)' if leap else ''} · {lunar.year_name(lyear)}"
+    holiday = None if leap else lunar.HOLIDAYS.get((lday, lmonth))
+    special = tr(*holiday) if holiday else {1: tr("Mùng Một", "1st of the lunar month"), 15: tr("Rằm", "Full moon day")}.get(lday)
+    names = tr(f"Ngày {lunar.day_name(now.day, now.month, now.year)} · Tháng {lunar.month_name(lmonth, lyear)}",
+               f"Day {lunar.day_name(now.day, now.month, now.year)} · Month {lunar.month_name(lmonth, lyear)}")
+    return text, special, names
+
+
+def tomorrow_text(forecast):
+    daily = (forecast or {}).get("daily") or {}
+    if len(daily.get("time") or []) < 2:
+        return ""
+    rain = (daily.get("precipitation_probability_max") or [None, None])[1]
+    return tr("Mai", "Tomorrow") + f" {round(daily['temperature_2m_min'][1])}–{round(daily['temperature_2m_max'][1])}°" + \
+        (tr(f" · mưa {rain}%", f" · rain {rain}%") if rain is not None else "")
+
+
 class VietnamScreen:
+    CARDS, CARD_W = CARDS, CARD_W
+
     def __init__(self, logo=None, name=""):
         self.logo = logo
         self.name = name
@@ -335,25 +360,15 @@ class VietnamScreen:
         d.text((13, 85), hhmm, font=big, fill=(60, 10, 8), anchor="ls")  # engraved shadow
         d.text((12, 84), hhmm, font=big, fill=GOLD_LIGHT, anchor="ls")
         d.text((16 + d.textlength(hhmm, font=big), 84), f":{now:%S}", font=font(MONO_BOLD, 18), fill=GOLD, anchor="ls")
-        solar = f"{WEEKDAYS_VI[now.weekday()]}, {now:%d/%m/%Y}" if vi else \
-            f"{WEEKDAYS_EN[now.weekday()]}, {now.day} {MONTHS_EN[now.month - 1]} {now.year}"
-        d.text((12, 102), solar, font=font(ROBOTO_MEDIUM, 14), fill=CREAM, anchor="lm")
-        lday, lmonth, lyear, leap = lunar.solar_to_lunar(now.day, now.month, now.year)
-        icon = lotus(16)
-        img.alpha_composite(icon, (11, 114))
-        month_name = MONTHS_VI[lmonth - 1] + (" nhuận" if leap else "")
-        lunar_text = f"{lday} tháng {month_name} · {lunar.year_name(lyear)}" if vi else \
-            f"Lunar {lday}/{lmonth}{' (leap)' if leap else ''} · {lunar.year_name(lyear)}"
+        d.text((12, 102), solar_text(now, vi), font=font(ROBOTO_MEDIUM, 14), fill=CREAM, anchor="lm")
+        img.alpha_composite(lotus(16), (11, 114))
+        lunar_text, special, names = lunar_texts(now, vi)
         d.text((31, 123), lunar_text, font=fit(d, lunar_text, ROBOTO_BOLD, 14, 190), fill=GOLD, anchor="lm")
-        holiday = None if leap else lunar.HOLIDAYS.get((lday, lmonth))
-        special = tr(*holiday) if holiday else {1: tr("Mùng Một", "1st of the lunar month"), 15: tr("Rằm", "Full moon day")}.get(lday)
         if special:
             width = d.textlength(special, font=font(ROBOTO_BOLD, 11))
             d.rounded_rectangle([12, 134, 26 + width, 150], radius=8, fill=(150, 24, 18), outline=GOLD)
             d.text((19, 142), special, font=font(ROBOTO_BOLD, 11), fill=GOLD_LIGHT, anchor="lm")
         else:
-            names = tr(f"Ngày {lunar.day_name(now.day, now.month, now.year)} · Tháng {lunar.month_name(lmonth, lyear)}",
-                       f"Day {lunar.day_name(now.day, now.month, now.year)} · Month {lunar.month_name(lmonth, lyear)}")
             d.text((12, 142), names, font=fit(d, names, ROBOTO, 11, 212), fill=MUTED, anchor="lm")
         # Moonphase window
         m = moon.phase(now)
@@ -378,11 +393,8 @@ class VietnamScreen:
             feels = tr(f"Cảm giác {round(current.get('apparent_temperature', 0))}° · Ẩm {current.get('relative_humidity_2m', 0)}%",
                        f"Feels {round(current.get('apparent_temperature', 0))}° · Hum. {current.get('relative_humidity_2m', 0)}%")
             d.text((x0, 114), feels, font=fit(d, feels, ROBOTO, 10, W - 14 - x0), fill=MUTED, anchor="lm")
-            daily = (forecast or {}).get("daily") or {}
-            if len(daily.get("time") or []) > 1:
-                rain = (daily.get("precipitation_probability_max") or [None, None])[1]
-                tomorrow = tr("Mai", "Tomorrow") + f" {round(daily['temperature_2m_min'][1])}–{round(daily['temperature_2m_max'][1])}°" + \
-                    (tr(f" · mưa {rain}%", f" · rain {rain}%") if rain is not None else "")
+            tomorrow = tomorrow_text(forecast)
+            if tomorrow:
                 d.text((x0, 130), tomorrow, font=fit(d, tomorrow, ROBOTO, 10, W - 14 - x0), fill=MUTED, anchor="lm")
             d.text((x0, 146), "Open-Meteo", font=font(ROBOTO, 8), fill=GOLD_DARK, anchor="lm")
         else:
@@ -427,13 +439,12 @@ class VietnamScreen:
             d.text((W - 14, 305), self.name, font=fit(d, self.name, ROBOTO_MEDIUM, 11, 200), fill=GOLD, anchor="rm")
         return img.convert("RGB")
 
-    @staticmethod
-    def card_value(d, key, percent, sub):
-        x, y = CARDS[key]
+    def card_value(self, d, key, percent, sub):
+        x, y = self.CARDS[key]
         if sub:
-            d.text((x + CARD_W - 10, y + 11), sub, font=fit(d, sub, ROBOTO, 10, 92), fill=MUTED, anchor="rm")
+            d.text((x + self.CARD_W - 10, y + 11), sub, font=fit(d, sub, ROBOTO, 10, 92), fill=MUTED, anchor="rm")
         d.text((x + 10, y + 33), f"{percent:.0f}%", font=font(ROBOTO_BOLD, 19), fill=CREAM, anchor="lm")
-        x0, x1, top = x + 60, x + CARD_W - 10, y + 30
+        x0, x1, top = x + 60, x + self.CARD_W - 10, y + 30
         d.rounded_rectangle([x0, top, x1, top + 6], radius=3, fill=(20, 4, 4))
         filled = x0 + (x1 - x0) * max(0.0, min(100.0, percent)) / 100
         if filled > x0 + 2:
@@ -442,6 +453,7 @@ class VietnamScreen:
 
 def changed_strips(frame, previous):
     """Rectangles covering what changed, tile by tile, merged into horizontal strips"""
+    W, H = frame.size
     diff = ImageChops.difference(frame, previous).convert("L")
     if not diff.getbbox():
         return []
@@ -467,9 +479,14 @@ def changed_strips(frame, previous):
     return merged
 
 
-def run_vietnam(lcd, stop, place, cache_path, logo, active_interface, primary_ipv4, control=None, name=""):
+def run_vietnam(lcd, stop, place, cache_path, logo, active_interface, primary_ipv4, control=None, name="",
+                orientation="landscape"):
     """Main screen loop: the whole picture first, then only what changed, every second"""
-    screen = VietnamScreen(logo, name)
+    if orientation == "portrait":
+        from vietnam_portrait import PortraitScreen
+        screen = PortraitScreen(logo, name)
+    else:
+        screen = VietnamScreen(logo, name)
     stats = Stats(active_interface, primary_ipv4)
     forecasts = weather.Weather(Path(cache_path), place)
     shown = {"image": None}

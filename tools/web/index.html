@@ -569,9 +569,10 @@ async function upload(slot, input) {
 
 function render(s) {
   state = s;
-  const windows = s.platform === "windows";  // no text console mode on Windows
-  document.querySelector('.seg button[data-mode="console"]').style.display = windows ? "none" : "";
-  if (windows) $("shortcutHint").innerHTML = t("keysWindows");
+  const noConsole = s.platform !== "linux";  // the text console mode is Linux only
+  document.querySelector('.seg button[data-mode="console"]').style.display = noConsole ? "none" : "";
+  if (s.platform === "windows") $("shortcutHint").innerHTML = t("keysWindows");
+  $("shortcutHint").hidden = s.platform === "macos";  // no system-wide shortcut there
   if (document.activeElement !== $("language")) $("language").value = s.language_setting;
   const running = s.service.state === "active";
   $("status").textContent = t(running ? "running" : "stopped");

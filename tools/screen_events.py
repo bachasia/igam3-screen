@@ -9,6 +9,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -29,7 +30,8 @@ SHOW_S, PAUSE_S = 15, 45  # while a problem lasts: the red screen 15 s, then the
 CHECK_S = 15
 START_DELAY_S = int(os.environ.get("IGAM3_MONITOR_DELAY", 30))  # let the main screen start first
 NETWORK_FAILURES = 3  # checks in a row without Internet before the alert (~45 s)
-SYSTEM_DISK = Path.home().anchor if os.name == "nt" else "/"
+# macOS: "/" is the small read-only system volume, the files of the Mac are on its data volume
+SYSTEM_DISK = Path.home().anchor if os.name == "nt" else "/System/Volumes/Data" if sys.platform == "darwin" else "/"
 DEFAULTS = {
     "alerts": {"enabled": True, "temperature": 85, "disk": 90, "network": True, "services": []},
     "night": {"enabled": False, "start": "22:00", "end": "06:00", "action": "dim", "brightness": 10},
@@ -126,6 +128,9 @@ class ScreenControl:
 # ---------------------------------------------------------------- measures
 
 def cpu_temperature():
+    if sys.platform == "darwin":
+        import macos_sensors
+        return macos_sensors.cpu_temperature()
     try:
         sensors = psutil.sensors_temperatures()
     except (AttributeError, OSError):

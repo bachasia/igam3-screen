@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # igam3-screen: manager of the built-in 3.5" screen (Turing Smart Screen / TURZX rev. A, USB 1a86:5722) of the
 # iGam3 M1. It wraps turing-smart-screen-python (app/), runs the main screen in the background ("run") and serves
-# the web panel (tools/web_panel.py). Linux: systemd user service. Windows (experimental): tools/platform_support.py
+# the web panel (tools/web_panel.py). Linux: systemd user service. Windows (experimental) and macOS (launchd agent,
+# application bundle): tools/platform_support.py
 # Messages are Vietnamese or English (tools/i18n.py).
 
 import argparse
@@ -21,9 +22,9 @@ from pathlib import Path
 import i18n
 import screen_events
 from i18n import tr
-from platform_support import (WINDOWS, SystemdUserService, WindowsBackgroundTask, background_kwargs,
-                              create_shortcut, matching_processes, runtime_dir, start_menu_dir, stop_processes,
-                              venv_python, watch_stop_file)
+from platform_support import (LINUX, MACOS, WINDOWS, LaunchAgent, SystemdUserService, WindowsBackgroundTask,
+                              background_kwargs, create_macos_app, create_shortcut, matching_processes, runtime_dir,
+                              start_menu_dir, stop_processes, venv_python, watch_stop_file)
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "tools"
@@ -57,11 +58,18 @@ SHORTCUT_PATH = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybinding
 SHORTCUT_KEYS = "<Control><Alt>q"
 CONSOLE_VCS = Path("/dev/vcsa3")
 SETUP_ROOT = ROOT / "setup-root.sh"
+MAC_LABEL = "com.github.nguyenduchoai.igam3-screen"
+MAC_LOGS = Path.home() / "Library" / "Logs"
+MAC_APP_NAME = "iGam3 Screen.app"
 
 # The screen program and the web panel for the local network, as background services of this platform
 if WINDOWS:
     SCREEN = WindowsBackgroundTask("screen", "iGam3 Screen", VENV_PYTHONW, TOOLS / "igam3_screen.py", ["run"], APP)
     WEB = WindowsBackgroundTask("web", "iGam3 Screen web", VENV_PYTHONW, TOOLS / "web_panel.py", ["--lan"], ROOT)
+elif MACOS:
+    SCREEN = LaunchAgent(MAC_LABEL, [VENV_PYTHON, TOOLS / "igam3_screen.py", "run"], APP, MAC_LOGS / "igam3-screen.log")
+    WEB = LaunchAgent(MAC_LABEL + "-web", [VENV_PYTHON, TOOLS / "web_panel.py", "--lan"], ROOT,
+                      MAC_LOGS / "igam3-screen-web.log")
 else:
     SCREEN = SystemdUserService(SERVICE)
     WEB = SystemdUserService(WEB_SERVICE)
@@ -207,7 +215,7 @@ def load_theme_custom():
 def save_theme_custom(custom):
     save_yaml_dict(THEME_CUSTOM, custom, "# Dashboard settings. Change with: igam3-screen title / background / blocks\n")
     make_theme = theme_generator()
-    layout = make_theme.compute_layout(custom["blocks"])
+    layout = make_theme.compute_layout(custom["blocks"], custom["orientation"])
     make_theme.draw_background(custom, layout, i18n.LANG)
     make_theme.write_theme_yaml(custom, layout, i18n.LANG)
 
@@ -276,13 +284,32 @@ def find_port():
 def require_port():
     port = find_port()
     if not port:
-        where = "Device Manager > Ports (COM & LPT)" if WINDOWS else tr("lệnh: lsusb", "the command: lsusb")
+        where = ("Device Manager > Ports (COM & LPT)" if WINDOWS else
+                 tr("lệnh: ls /dev/cu.usbmodem*", "the command: ls /dev/cu.usbmodem*") if MACOS else
+                 tr("lệnh: lsusb", "the command: lsusb"))
         die(tr(f'không thấy màn hình USB 1a86:5722 (Turing/TURZX 3.5"). Kiểm tra bằng {where}',
                f'no USB screen 1a86:5722 found (Turing/TURZX 3.5"). Check with {where}'))
-    if not WINDOWS and not os.access(port, os.R_OK | os.W_OK):
+    if LINUX and not os.access(port, os.R_OK | os.W_OK):
         die(tr(f"chưa có quyền mở {port}. Chạy một lần: sudo {SETUP_ROOT}",
                f"no permission to open {port}. Run once: sudo {SETUP_ROOT}"))
     return port
+
+
+def usb_bulk_class():
+    """Screen class that writes straight to the USB endpoint (USB_BULK in config.yaml: needed on macOS), or None"""
+    _, cfg = load_config()
+    if not cfg["display"].get("USB_BULK", False):
+        return None
+    try:
+        from library.lcd.lcd_comm_rev_a_usb import LcdCommRevAUsb
+        return LcdCommRevAUsb
+    except Exception:  # pyusb or libusb missing
+        return None
+
+
+def screen_classes():
+    from library.lcd.lcd_comm_rev_a import LcdCommRevA
+    return [cls for cls in (LcdCommRevA, usb_bulk_class()) if cls]
 
 
 def open_lcd(orientation=None, init=True):
@@ -298,7 +325,15 @@ def open_lcd(orientation=None, init=True):
     from library.lcd.lcd_comm import Orientation
     from library.lcd.lcd_comm_rev_a import LcdCommRevA
 
-    lcd = LcdCommRevA(com_port=port)
+    lcd, bulk = None, usb_bulk_class()
+    if bulk:
+        try:
+            lcd = bulk()
+        except Exception as e:
+            print(tr(f"Không mở được màn qua USB ({e}): dùng cổng serial", f"Cannot open the screen over USB ({e}): using the serial port"),
+                  file=sys.stderr)
+    if lcd is None:
+        lcd = LcdCommRevA(com_port=port)
     lcd.InitializeComm()
     if init:
         _, cfg = load_config()
@@ -352,13 +387,18 @@ class ScreenMirror:
 def install_mirror(control=None):
     # Every drawing goes through DisplayPILImage: stats, pictures and console all update the live view. One drawing at
     # a time (a picture is a command followed by its data), and none of the main screen while an alert covers it
-    from library.lcd.lcd_comm_rev_a import LcdCommRevA
     mirror = ScreenMirror(PREVIEW)
-    original = LcdCommRevA.DisplayPILImage
+    originals = {cls: cls.DisplayPILImage for cls in screen_classes()}  # the USB class has its own drawing
+
+    def original(lcd, *args):
+        return originals[type(lcd)](lcd, *args)
 
     def draw(lcd, image, x=0, y=0, image_width=0, image_height=0):
         with screen_events.SERIAL:
-            mirror.paste(image, x, y, (lcd.get_width(), lcd.get_height()))
+            size = (lcd.get_width(), lcd.get_height())
+            if (x, y) == (0, 0) and image.size == size[::-1] != size:
+                image = image.rotate(90, expand=True)  # full-screen landscape picture (alert...) on a portrait dashboard
+            mirror.paste(image, x, y, size)
             return original(lcd, image, x, y, image_width, image_height)
 
     def display_and_mirror(self, image, x=0, y=0, image_width=0, image_height=0):
@@ -366,7 +406,8 @@ def install_mirror(control=None):
             return None
         return draw(self, image, x, y, image_width, image_height)
 
-    LcdCommRevA.DisplayPILImage = display_and_mirror
+    for cls in originals:
+        cls.DisplayPILImage = display_and_mirror
     if control:
         control.draw_direct = draw
     return mirror
@@ -513,7 +554,7 @@ def status_dict():
     telegram_saved = screen_events.Telegram(TELEGRAM).saved()
     return {
         "name": display_name(settings),
-        "platform": "windows" if WINDOWS else "linux",
+        "platform": "windows" if WINDOWS else "macos" if MACOS else "linux",
         "language": i18n.LANG,
         "language_setting": i18n.language_setting(),
         "device": {"port": port, "access": bool(port and (WINDOWS or os.access(port, os.R_OK | os.W_OK)))},
@@ -530,7 +571,7 @@ def status_dict():
         "blocks": [{"key": k, "label": label, "on": custom["blocks"][k]} for k, label in blocks.items()],
         "brightness": int(cfg["display"].get("BRIGHTNESS", 30)),
         "reverse": bool(cfg["display"].get("DISPLAY_REVERSE", False)),
-        "console": {"allowed": not WINDOWS and os.access(CONSOLE_VCS, os.R_OK), "active_vt": _active_vt(),
+        "console": {"allowed": LINUX and os.access(CONSOLE_VCS, os.R_OK), "active_vt": _active_vt(),
                     "setup": str(SETUP_ROOT)},
         "ip": primary_ipv4(),
         "hostname": socket.gethostname(),
@@ -919,7 +960,7 @@ def cmd_autostart(args):
 
 
 def cmd_mode(args):
-    if args.mode == "console" and WINDOWS:
+    if args.mode == "console" and not LINUX:
         die(tr("chế độ Dòng lệnh chỉ có trên Linux", "the console mode is Linux only"))
     settings = load_settings()
     if args.mode == "image" and not Path(str(settings["image"])).is_file():
@@ -984,6 +1025,19 @@ def cmd_background(args):
     apply_dashboard_change()
 
 
+def cmd_orientation(args):
+    custom = load_theme_custom()
+    if args.orientation:
+        custom["orientation"] = args.orientation
+        save_theme_custom(custom)
+    print(tr("Hướng bảng thông số: ", "Dashboard orientation: ") + orientation_name(custom["orientation"]))
+    if args.orientation:
+        apply_dashboard_change()
+    else:
+        print(tr("Đổi: igam3-screen orientation portrait   (màn dựng đứng; bị ngược thì: igam3-screen rotate)",
+                 "Change: igam3-screen orientation portrait   (screen standing upright; upside down: igam3-screen rotate)"))
+
+
 def cmd_blocks(args):
     blocks = theme_generator().block_labels(i18n.LANG)
     custom = load_theme_custom()
@@ -998,6 +1052,13 @@ def cmd_blocks(args):
             die(tr(f"'{change}' không hợp lệ: dùng dạng cpu=on hoặc ssd=off. Các khối: {', '.join(blocks)}",
                    f"'{change}' is not valid: use cpu=on or ssd=off. Blocks: {', '.join(blocks)}"))
         custom["blocks"][key] = value == "on"
+    make_theme = theme_generator()
+    if sum(custom["blocks"][key] for key in make_theme.BOTTOM_BLOCKS) > make_theme.BOTTOM_MAX:
+        names = ", ".join(blocks[key] for key in make_theme.BOTTOM_BLOCKS)
+        die(tr(f"hàng dưới chỉ đủ chỗ cho {make_theme.BOTTOM_MAX} trong các khối: {names}. Tắt bớt một khối, "
+               f"ví dụ: igam3-screen blocks ai=on system=off",
+               f"the bottom row has room for {make_theme.BOTTOM_MAX} of these blocks: {names}. Turn one off, "
+               f"for example: igam3-screen blocks ai=on system=off"))
     save_theme_custom(custom)
     print(tr("Các khối: ", "Blocks: ") + ", ".join(f"{label} {on_off(custom['blocks'][k])}" for k, label in blocks.items()))
     apply_dashboard_change()
@@ -1183,6 +1244,11 @@ def cmd_shortcut(args):
     """Ctrl+Alt+Q -> igam3-screen qr: GNOME custom shortcut on Linux, Start menu shortcut with a hotkey on Windows"""
     done = tr("Phím tắt Ctrl+Alt+Q (hiện mã QR trên màn nhỏ 1 phút): ",
               "Shortcut Ctrl+Alt+Q (QR code on the small screen for 1 minute): ") + on_off(args.state == "on")
+    if MACOS:
+        if args.state == "off":
+            return
+        die(tr("macOS không cho chương trình tự đặt phím tắt toàn máy. Hiện mã QR: igam3-screen qr",
+               "macOS does not let a program register a system-wide shortcut. Show the QR code: igam3-screen qr"))
     if WINDOWS:
         link = start_menu_dir() / "iGam3 Screen - QR.lnk"
         if args.state == "on":
@@ -1269,6 +1335,8 @@ def cmd_panel(args):
     if not args.no_open:
         if WINDOWS:
             os.startfile(url)
+        elif MACOS:
+            subprocess.Popen(["open", url])
         else:
             subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -1288,7 +1356,7 @@ def cmd_web(args):
             die(tr("cần đặt mật khẩu trước: igam3-screen web --password",
                    "set a password first: igam3-screen web --password"))
         stop_processes(matching_processes(TOOLS / "web_panel.py"))  # the local-only panel frees the port
-        if not WINDOWS:
+        if LINUX:
             UNIT_DIR.mkdir(parents=True, exist_ok=True)
             (UNIT_DIR / WEB_SERVICE).write_text(LAN_UNIT, encoding="utf8")
             systemctl_user("daemon-reload")
@@ -1298,7 +1366,7 @@ def cmd_web(args):
                      "If Windows asks whether Python may use the network: allow it for Private networks."))
     elif args.lan == "off":
         WEB.set_autostart(False, now=True)
-        if not WINDOWS:
+        if LINUX:
             (UNIT_DIR / WEB_SERVICE).unlink(missing_ok=True)
             systemctl_user("daemon-reload")
     ip = primary_ipv4()
@@ -1320,6 +1388,11 @@ def cmd_logs(args):
                 print(f"--- {log} ---")
                 print("".join(log.read_text(encoding="utf8", errors="replace").splitlines(True)[-args.lines:]))
         return
+    if MACOS:
+        logs = [str(log) for log in (SCREEN.log, WEB.log) if log.is_file()]
+        if logs:
+            os.execvp("tail", ["tail", "-n", str(args.lines), *(["-f"] if args.follow else []), *logs])
+        return
     cmd = ["journalctl", "--user", "-u", SERVICE, "-u", WEB_SERVICE, "-n", str(args.lines), "--no-pager"]
     if args.follow:
         cmd.append("-f")
@@ -1332,19 +1405,31 @@ def cmd_init(args):
     names = sorted(psutil.net_if_stats())
     is_lan = lambda n: n.lower().startswith(("en", "eth")) or "ethernet" in n.lower()
     is_wifi = lambda n: n.lower().startswith("wl") or any(k in n.lower() for k in ("wi-fi", "wifi", "wlan", "wireless"))
+    if MACOS:  # every card is "enN" there: ask which one is the Wi-Fi, and prefer the wired card that is plugged in
+        import macos_sensors
+        wifi, wired = macos_sensors.network_cards()
+        up = psutil.net_if_stats()
+        wired.sort(key=lambda n: not (n in up and up[n].isup))
+        is_lan, is_wifi, names = (lambda n: n in wired), (lambda n: n == wifi), [*wired, wifi]
     yaml, cfg = load_config()
     for key, matches in (("ETH", is_lan), ("WLO", is_wifi)):
         if not str(cfg["config"].get(key) or ""):
             cfg["config"][key] = next((n for n in names if matches(n)), "")
     if WINDOWS:
         cfg["config"]["HW_SENSORS"] = "PYTHON"  # LibreHardwareMonitor needs admin rights and is not shipped
+    if MACOS:
+        # The serial driver of macOS cuts the data into USB packets the screen draws wrongly (sheared pictures)
+        cfg["display"]["USB_BULK"] = True
     save_config(yaml, cfg)
     if args.language:
         settings = load_settings()
         settings["language"] = args.language
         save_settings(settings)
         i18n.refresh()
+    first_install = not THEME_CUSTOM.is_file()
     custom = load_theme_custom()
+    if MACOS and first_install:  # a Mac is a workstation: AI tokens of the day rather than uptime and ping
+        custom["blocks"].update(ai=True, system=False)
     if args.title is not None:
         custom["title"] = args.title
     if args.tag is not None:
@@ -1368,6 +1453,23 @@ def cmd_install(args):
         print(tr("Đã tạo lối tắt \"iGam3 Screen\" trong menu Start", "Created the \"iGam3 Screen\" shortcut in the Start menu"))
         if args.enable:
             SCREEN.set_autostart(True, now=True)
+        return
+    if MACOS:
+        BIN_LINK.parent.mkdir(parents=True, exist_ok=True)
+        if BIN_LINK.is_symlink() or BIN_LINK.exists():
+            BIN_LINK.unlink()
+        BIN_LINK.symlink_to(ROOT / "igam3-screen")
+        apps = Path("/Applications")
+        app = (apps if os.access(apps, os.W_OK) else Path.home() / "Applications") / MAC_APP_NAME
+        from make_splash import app_icon
+        icon = RUNTIME / "app-icon.png"
+        RUNTIME.mkdir(mode=0o700, parents=True, exist_ok=True)
+        app_icon(1024).save(icon)
+        create_macos_app(app, "iGam3 Screen", MAC_LABEL, [ROOT / "igam3-screen", "panel"], icon,
+                         (ROOT / "VERSION").read_text().strip())
+        print(tr(f"Đã cài lệnh {BIN_LINK} và ứng dụng {app}", f"Installed the {BIN_LINK} command and the application {app}"))
+        if args.enable:
+            sys.exit(SCREEN.set_autostart(True, now=True))
         return
     UNIT_DIR.mkdir(parents=True, exist_ok=True)
     # The unit in systemd/ assumes ~/igam3-screen: point it at wherever this copy is installed
@@ -1475,14 +1577,15 @@ def cmd_run(_):
     elif settings["mode"] == "vietnam":
         from vietnam_screen import run_vietnam
         stop = service_stop_event()
-        lcd = open_lcd("landscape")
+        orientation = load_theme_custom()["orientation"]  # upright screen: the same as the dashboard
+        lcd = open_lcd(orientation)
         control.attach(lcd)
         print(tr("Màn chính: Vietnam Theme", "Main screen: Vietnam Theme"), flush=True)
         run_vietnam(lcd, stop, lambda: settings_cache().get("weather") or None, RUNTIME / "weather.json", theme_logo(settings),
-                    active_interface, primary_ipv4, control, display_name(settings))
+                    active_interface, primary_ipv4, control, display_name(settings), orientation)
         screen_events.finish(lcd, control)
         return
-    elif settings["mode"] == "console" and not WINDOWS:
+    elif settings["mode"] == "console" and LINUX:
         from console_mirror import run_console
         stop = service_stop_event()
         lcd = open_lcd("landscape")
@@ -1510,6 +1613,8 @@ def cmd_run(_):
         return
     if WINDOWS:
         watch_stop_file("screen", stop_stats_now)
+    if MACOS:
+        sys.modules["pystray"] = None  # background program: no "Turing System Monitor" icon in the menu bar
     from library import config as upstream_config  # the module main.py uses: adjust it before library.stats reads it
     follow_active_network(upstream_config.CONFIG_DATA)
     import library.display as upstream_display  # the display main.py will draw on
@@ -1622,6 +1727,9 @@ def main():
     p = add("blocks", cmd_blocks, "xem / bật / tắt các khối trên bảng thông số, ví dụ: blocks ssd=off",
             "show / turn on / turn off the dashboard blocks, for example: blocks ssd=off")
     p.add_argument("changes", nargs="*", metavar=tr("khối=on|off", "block=on|off"))
+    p = add("orientation", cmd_orientation, "bảng thông số nằm ngang hay dựng đứng (theme iGam3)",
+            "dashboard in landscape or portrait, for a screen standing upright (iGam3 theme)")
+    p.add_argument("orientation", nargs="?", choices=["landscape", "portrait"])
     p = add("splash", cmd_splash, "tạo ảnh giới thiệu với chữ của bạn và hiện lên màn hình",
             "make a splash picture with your own text and show it")
     p.add_argument("title", help=tr("chữ lớn", "big text"))

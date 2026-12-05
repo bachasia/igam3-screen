@@ -47,7 +47,7 @@ rồi thêm theme, công cụ quản lý và bộ cài riêng cho iGam3.
 |---|---|
 | Máy | iGam3 M1 (Intel N100, 16 GB RAM, SSD 512 GB). Máy mini PC khác gắn cùng loại màn cũng dùng được |
 | Màn hình | Turing Smart Screen 3.5" / TURZX "UsbMonitor", USB `1a86:5722`, 320×480, loại "revision A" |
-| Hệ điều hành | Ubuntu (đã chạy thật trên Ubuntu 26.04, Python 3.14). Windows 10/11: **thử nghiệm** |
+| Hệ điều hành | Ubuntu (đã chạy thật trên Ubuntu 26.04, Python 3.14). macOS (đã chạy thật trên Apple Silicon, Python 3.12). Windows 10/11: **thử nghiệm** |
 
 Kiểm tra máy có đúng loại màn này không (Ubuntu):
 
@@ -96,6 +96,35 @@ bash igam3-screen/install.sh
   - cài `python3-tk` cho trình cấu hình gốc.
 
 Tuỳ chọn khác: `--skip-root` (bỏ bước sudo), `--skip-service` (chỉ chép và chuẩn bị Python), `--help`.
+
+## Cài trên macOS
+
+Cắm màn 3.5" vào máy Mac (Apple Silicon hoặc Intel, macOS 12 trở lên), rồi:
+
+```bash
+git clone https://github.com/nguyenduchoai/igam3-screen.git
+bash igam3-screen/install-macos.sh --lang vi
+```
+
+Không cần `sudo`. Cần Python 3.11 đến 3.14 và libusb (`brew install python@3.13 libusb`), cùng Internet để tải thư viện.
+Trên macOS màn được điều khiển thẳng qua USB (`USB_BULK: true` trong `app/config.yaml`): đi qua cổng serial thì hình bị
+vỡ, vì macOS chia dữ liệu thành các gói USB khác với cách màn này đọc. Nếu hình vẫn vỡ sau khi cài, rút cáp màn ra
+rồi cắm lại một lần. Bộ cài:
+- chép chương trình vào `~/igam3-screen`, tạo môi trường Python riêng;
+- tạo ứng dụng **iGam3 Screen** trong `/Applications` (mở giao diện quản lý) và lệnh `igam3-screen`;
+- cài một launchd agent để màn tự chạy mỗi lần đăng nhập. Nhật ký: `~/Library/Logs/igam3-screen.log`.
+
+Bảng thông số trên Mac có thêm khối **Token AI**: số token **Claude Code** và **Codex** đã dùng trong ngày trên máy
+này (input + output + cache), đọc từ nhật ký của hai công cụ trong `~/.claude/projects` và `~/.codex/sessions`.
+Chỉ đọc số, không gửi gì ra ngoài. Hàng dưới của bảng đủ chỗ cho hai khối trong ba khối Mạng, Hệ thống, Token AI:
+
+```bash
+igam3-screen blocks ai=on system=off      # Ubuntu và Windows cũng bật được khối này
+```
+
+Khác biệt so với Ubuntu: không có chế độ Dòng lệnh, không có phím tắt Ctrl+Alt+Q (dùng `igam3-screen qr`), không
+theo dõi dịch vụ systemd và không có màn "Đang tắt máy…". Nhiệt độ chip đọc được trên Apple Silicon. Màn bị ngược
+thì chạy `igam3-screen rotate`. Gỡ cài đặt: `bash ~/igam3-screen/uninstall.sh`.
 
 ## Cài trên Windows (thử nghiệm)
 
@@ -168,6 +197,7 @@ igam3-screen themes                         # 38 theme 3.5" khác
 igam3-screen theme LandscapeEarth
 igam3-screen brightness 50                  # độ sáng 0-100 (màn này nóng nếu để quá sáng)
 igam3-screen rotate                         # xoay 180°
+igam3-screen orientation portrait           # bảng thông số dọc 320×480 cho màn dựng đứng (landscape: nằm ngang)
 ```
 
 Tắt hết các ô số liệu mà vẫn bật Đồng hồ thì màn thành đồng hồ lớn.

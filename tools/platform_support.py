@@ -1,6 +1,7 @@
-# What differs between Linux and Windows: background programs, start at boot, shortcuts, paths.
+# What differs between Linux, Windows and macOS: background programs, start at boot, shortcuts, paths.
 #   Linux:   systemd user services (start/stop/autostart with systemctl --user)
 #   Windows: background pythonw.exe processes + shortcuts in the Startup folder (experimental)
+#   macOS:   launchd user agents (launchctl) + an application bundle that opens the web panel
 
 import os
 import subprocess
@@ -10,6 +11,8 @@ import time
 from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
+MACOS = sys.platform == "darwin"
+LINUX = not WINDOWS and not MACOS
 
 
 def venv_python(root, windowless=False):
@@ -21,6 +24,8 @@ def venv_python(root, windowless=False):
 def runtime_dir():
     if WINDOWS:
         return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "igam3-screen"
+    if MACOS:
+        return Path.home() / "Library" / "Caches" / "igam3-screen"
     return Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "igam3-screen"
 
 
@@ -189,3 +194,110 @@ class WindowsBackgroundTask:
         if now:
             return self.start() if on else self.stop()
         return 0
+
+
+class LaunchAgent:
+    """macOS: launchd agent of the logged-in user. Starts at login when its plist is in ~/Library/LaunchAgents;
+    started by hand without autostart, the plist lives in the runtime folder and is forgotten at logout"""
+
+    def __init__(self, label, command, workdir, log, stop_timeout=15):
+        self.label, self.command, self.workdir, self.log = label, [str(c) for c in command], str(workdir), Path(log)
+        self.stop_timeout = stop_timeout
+        self.domain = f"gui/{os.getuid()}"
+        self.target = f"{self.domain}/{label}"
+        self.login_plist = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
+        self.session_plist = runtime_dir() / f"{label}.plist"
+
+    def _launchctl(self, *args):
+        return subprocess.run(["launchctl", *args], capture_output=True, text=True)
+
+    def _write(self, path):
+        import plistlib
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.log.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "wb") as f:
+            plistlib.dump({
+                "Label": self.label,
+                "ProgramArguments": self.command,
+                "WorkingDirectory": self.workdir,
+                "EnvironmentVariables": {"PYTHONUNBUFFERED": "1"},
+                "RunAtLoad": True,
+                # Keep retrying: the screen may be plugged in later, or re-enumerate after a reset or a sleep
+                "KeepAlive": True,
+                "ThrottleInterval": 5,
+                "ExitTimeOut": self.stop_timeout,  # on SIGTERM the screen is turned off and the serial queue flushed
+                "StandardOutPath": str(self.log),
+                "StandardErrorPath": str(self.log),
+            }, f)
+
+    def _loaded(self):
+        return self._launchctl("print", self.target).returncode == 0
+
+    def state(self):
+        result = self._launchctl("print", self.target)
+        if result.returncode != 0:
+            return "inactive"
+        return "active" if "state = running" in result.stdout else "activating"  # loaded: launchd restarts it
+
+    def autostart(self):
+        return self.login_plist.is_file()
+
+    def start(self):
+        if self._loaded():
+            return self._launchctl("kickstart", self.target).returncode
+        plist = self.login_plist if self.autostart() else self.session_plist
+        self._write(plist)  # always: the install folder or the Python of the command may have changed
+        result = self._launchctl("bootstrap", self.domain, str(plist))
+        if result.returncode != 0:
+            print(result.stderr.strip(), file=sys.stderr)
+        return result.returncode
+
+    def stop(self):
+        self._launchctl("bootout", self.target)
+        deadline = time.monotonic() + self.stop_timeout + 5
+        while self._loaded() and time.monotonic() < deadline:  # bootout returns before the program has exited
+            time.sleep(0.2)
+        return 0
+
+    def restart(self):
+        self.stop()
+        return self.start()
+
+    def set_autostart(self, on, now=False):
+        if on:
+            self._write(self.login_plist)
+        else:
+            self.login_plist.unlink(missing_ok=True)
+        if now:
+            return self.start() if on else self.stop()
+        return 0
+
+
+def create_macos_app(path, name, bundle_id, command, icon_png, version):
+    """Application bundle whose only job is to run `command` (double-click, Spotlight, Launchpad, Dock)"""
+    import plistlib
+    import shlex
+    import shutil
+    import tempfile
+    contents = path / "Contents"
+    shutil.rmtree(path, ignore_errors=True)
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "Resources").mkdir()
+    launcher = contents / "MacOS" / "launcher"
+    launcher.write_text("#!/bin/bash\nexec " + " ".join(shlex.quote(str(c)) for c in command) + "\n", encoding="utf8")
+    launcher.chmod(0o755)
+    info = {"CFBundleName": name, "CFBundleDisplayName": name, "CFBundleIdentifier": bundle_id,
+            "CFBundleExecutable": "launcher", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": version,
+            "CFBundleVersion": version, "LSUIElement": True, "LSMinimumSystemVersion": "12.0"}
+    with tempfile.TemporaryDirectory() as tmp:  # .icns from the PNG icon, with the tools every Mac has
+        iconset = Path(tmp) / "icon.iconset"
+        iconset.mkdir()
+        sizes = [(16, 1), (16, 2), (32, 1), (32, 2), (128, 1), (128, 2), (256, 1), (256, 2), (512, 1)]
+        made = all(subprocess.run(["sips", "-z", str(size * scale), str(size * scale), str(icon_png), "--out",
+                                   str(iconset / f"icon_{size}x{size}{'@2x' if scale == 2 else ''}.png")],
+                                  capture_output=True).returncode == 0 for size, scale in sizes)
+        if made and subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(contents / "Resources" / "icon.icns")],
+                                   capture_output=True).returncode == 0:
+            info["CFBundleIconFile"] = "icon"
+    with open(contents / "Info.plist", "wb") as f:
+        plistlib.dump(info, f)
