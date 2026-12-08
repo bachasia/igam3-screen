@@ -22,9 +22,10 @@ from pathlib import Path
 import i18n
 import screen_events
 from i18n import tr
-from platform_support import (LINUX, MACOS, WINDOWS, LaunchAgent, SystemdUserService, WindowsBackgroundTask,
-                              background_kwargs, create_macos_app, create_shortcut, matching_processes, runtime_dir,
-                              start_menu_dir, stop_processes, venv_python, watch_stop_file)
+from platform_support import (LINUX, MACOS, PROXMOX, SYSTEM_UNIT_DIR, WINDOWS, LaunchAgent, SystemdSystemService,
+                              SystemdUserService, WindowsBackgroundTask, background_kwargs, create_macos_app,
+                              create_shortcut, matching_processes, runtime_dir, start_menu_dir, stop_processes,
+                              venv_python, watch_stop_file)
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "tools"
@@ -46,8 +47,10 @@ PREVIEW = RUNTIME / "screen.png"
 SERVICE = "igam3-screen.service"
 WEB_SERVICE = "igam3-screen-web.service"
 WEB_PORT = 8686
-UNIT_DIR = Path.home() / ".config" / "systemd" / "user"
-BIN_LINK = Path.home() / ".local" / "bin" / "igam3-screen"
+# Proxmox has no desktop session: the units are system units (root, start at boot) and the command lives in
+# /usr/local/bin, which root and every user already have in PATH.
+UNIT_DIR = SYSTEM_UNIT_DIR if PROXMOX else Path.home() / ".config" / "systemd" / "user"
+BIN_LINK = Path("/usr/local/bin/igam3-screen") if PROXMOX else Path.home() / ".local" / "bin" / "igam3-screen"
 DESKTOP_FILE = Path.home() / ".local" / "share" / "applications" / "igam3-screen.desktop"
 USB_VID, USB_PID = 0x1A86, 0x5722
 MODES = {"stats": ("bảng thông số", "dashboard"), "clock": ("đồng hồ", "clock"), "vietnam": ("Vietnam Theme", "Vietnam Theme"),
@@ -70,6 +73,9 @@ elif MACOS:
     SCREEN = LaunchAgent(MAC_LABEL, [VENV_PYTHON, TOOLS / "igam3_screen.py", "run"], APP, MAC_LOGS / "igam3-screen.log")
     WEB = LaunchAgent(MAC_LABEL + "-web", [VENV_PYTHON, TOOLS / "web_panel.py", "--lan"], ROOT,
                       MAC_LOGS / "igam3-screen-web.log")
+elif PROXMOX:
+    SCREEN = SystemdSystemService(SERVICE)
+    WEB = SystemdSystemService(WEB_SERVICE)
 else:
     SCREEN = SystemdUserService(SERVICE)
     WEB = SystemdUserService(WEB_SERVICE)
@@ -246,7 +252,18 @@ def set_web_password(password):
 # ---------------------------------------------------------------- background services
 
 def systemctl_user(*args):
-    return subprocess.run(["systemctl", "--user", *args]).returncode
+    """systemctl for the unit scope of this machine: user units, or system units on Proxmox"""
+    return subprocess.run(["systemctl", *([] if PROXMOX else ["--user"]), *args]).returncode
+
+
+def unit_text(text):
+    """Unit file for this machine: install folder instead of %h, and a system unit (root, boot) on Proxmox"""
+    text = text.replace("%h/igam3-screen", str(ROOT))
+    if PROXMOX:
+        text = text.replace("WantedBy=default.target", "WantedBy=multi-user.target")
+        if "\nUser=" not in text:
+            text = text.replace("[Service]\n", "[Service]\nUser=root\n")
+    return text
 
 
 def screen_running():
@@ -554,7 +571,7 @@ def status_dict():
     telegram_saved = screen_events.Telegram(TELEGRAM).saved()
     return {
         "name": display_name(settings),
-        "platform": "windows" if WINDOWS else "macos" if MACOS else "linux",
+        "platform": "windows" if WINDOWS else "macos" if MACOS else "proxmox" if PROXMOX else "linux",
         "language": i18n.LANG,
         "language_setting": i18n.language_setting(),
         "device": {"port": port, "access": bool(port and (WINDOWS or os.access(port, os.R_OK | os.W_OK)))},
@@ -906,6 +923,14 @@ def cmd_status(args):
         (tr("Màn chính", "Main screen"), main),
         ("Theme", f"{st['theme']} ({orientation_name(st['orientation'])})"),
     ]
+    if PROXMOX:
+        try:
+            import proxmox as pve
+            vms, cts, pool = pve.vms(), pve.containers(), pve.storage()
+            lines.append(("Proxmox", f"{pve.node_name()} · VM {vms[0]}/{vms[1]} · CT {cts[0]}/{cts[1]} · "
+                                     f"{pool['name']} {pool['percent']:.0f}%"))
+        except Exception:
+            pass
     if st["theme"] == IGAM3_THEME.name:
         lines.append((tr("Tiêu đề", "Title"), f"\"{st['title']}\"  {tr('nhãn', 'tag')} \"{st['tag']}\"  "
                       f"{tr('ảnh nền', 'background')}: {st['background'] or tr('mặc định', 'default')}"))
@@ -1332,7 +1357,7 @@ def cmd_panel(args):
             time.sleep(0.1)
     url = f"http://localhost:{WEB_PORT}"
     print(tr("Giao diện quản lý: ", "Web panel: ") + url)
-    if not args.no_open:
+    if not args.no_open and not PROXMOX:  # Proxmox is headless: print the URL, open it from another computer
         if WINDOWS:
             os.startfile(url)
         elif MACOS:
@@ -1358,7 +1383,7 @@ def cmd_web(args):
         stop_processes(matching_processes(TOOLS / "web_panel.py"))  # the local-only panel frees the port
         if LINUX:
             UNIT_DIR.mkdir(parents=True, exist_ok=True)
-            (UNIT_DIR / WEB_SERVICE).write_text(LAN_UNIT, encoding="utf8")
+            (UNIT_DIR / WEB_SERVICE).write_text(unit_text(LAN_UNIT), encoding="utf8")
             systemctl_user("daemon-reload")
         WEB.set_autostart(True, now=True)
         if WINDOWS:
@@ -1393,7 +1418,8 @@ def cmd_logs(args):
         if logs:
             os.execvp("tail", ["tail", "-n", str(args.lines), *(["-f"] if args.follow else []), *logs])
         return
-    cmd = ["journalctl", "--user", "-u", SERVICE, "-u", WEB_SERVICE, "-n", str(args.lines), "--no-pager"]
+    cmd = ["journalctl", *([] if PROXMOX else ["--user"]), "-u", SERVICE, "-u", WEB_SERVICE,
+           "-n", str(args.lines), "--no-pager"]
     if args.follow:
         cmd.append("-f")
     os.execvp(cmd[0], cmd)
@@ -1403,7 +1429,7 @@ def cmd_init(args):
     """Settings that depend on the machine, run by the installer after copying the files"""
     import psutil
     names = sorted(psutil.net_if_stats())
-    is_lan = lambda n: n.lower().startswith(("en", "eth")) or "ethernet" in n.lower()
+    is_lan = lambda n: n.lower().startswith(("en", "eth", "vmbr")) or "ethernet" in n.lower()
     is_wifi = lambda n: n.lower().startswith("wl") or any(k in n.lower() for k in ("wi-fi", "wifi", "wlan", "wireless"))
     if MACOS:  # every card is "enN" there: ask which one is the Wi-Fi, and prefer the wired card that is plugged in
         import macos_sensors
@@ -1417,6 +1443,16 @@ def cmd_init(args):
             cfg["config"][key] = next((n for n in names if matches(n)), "")
     if WINDOWS:
         cfg["config"]["HW_SENSORS"] = "PYTHON"  # LibreHardwareMonitor needs admin rights and is not shipped
+    if PROXMOX:
+        # Debian/Proxmox reads the sensors with psutil; the guest traffic crosses the bridge, prefer its counter
+        cfg["config"]["HW_SENSORS"] = "PYTHON"
+        if not str(cfg["config"].get("ETH") or ""):
+            addrs = psutil.net_if_addrs()
+            bridge = next((n for n in sorted(addrs) if n.startswith("vmbr") and any(
+                a.family == socket.AF_INET and not a.address.startswith("127.") for a in addrs[n])), "")
+            if bridge:
+                cfg["config"]["ETH"] = bridge
+                cfg["config"]["WLO"] = ""
     if MACOS:
         # The serial driver of macOS cuts the data into USB packets the screen draws wrongly (sheared pictures)
         cfg["display"]["USB_BULK"] = True
@@ -1430,6 +1466,8 @@ def cmd_init(args):
     custom = load_theme_custom()
     if MACOS and first_install:  # a Mac is a workstation: AI tokens of the day rather than uptime and ping
         custom["blocks"].update(ai=True, system=False)
+    if PROXMOX and first_install:  # a Proxmox host: network + the VMs/containers panel, no uptime/ping panel
+        custom["blocks"].update(proxmox=True, system=False)
     if args.title is not None:
         custom["title"] = args.title
     if args.tag is not None:
@@ -1472,23 +1510,28 @@ def cmd_install(args):
             sys.exit(SCREEN.set_autostart(True, now=True))
         return
     UNIT_DIR.mkdir(parents=True, exist_ok=True)
-    # The unit in systemd/ assumes ~/igam3-screen: point it at wherever this copy is installed
-    unit = (ROOT / "systemd" / SERVICE).read_text(encoding="utf8").replace("%h/igam3-screen", str(ROOT))
+    unit = unit_text((ROOT / "systemd" / SERVICE).read_text(encoding="utf8"))
     (UNIT_DIR / SERVICE).write_text(unit, encoding="utf8")
     systemctl_user("daemon-reload")
     BIN_LINK.parent.mkdir(parents=True, exist_ok=True)
     if BIN_LINK.is_symlink() or BIN_LINK.exists():
         BIN_LINK.unlink()
     BIN_LINK.symlink_to(ROOT / "igam3-screen")
-    DESKTOP_FILE.parent.mkdir(parents=True, exist_ok=True)
-    DESKTOP_FILE.write_text(
-        "[Desktop Entry]\nType=Application\nName=iGam3 Screen\n"
-        "Comment=Manage the 3.5\" screen of the iGam3\n"
-        "Comment[vi]=Quản lý màn hình 3.5\" của máy iGam3\n"
-        f"Exec={ROOT / 'igam3-screen'} panel\n"
-        f"Icon={APP / 'res/icons/monitor-icon-17865/64.png'}\nCategories=Utility;\n", encoding="utf8")
-    print(tr(f"Đã cài dịch vụ {SERVICE}, lệnh {BIN_LINK} và biểu tượng \"iGam3 Screen\" trong menu ứng dụng",
-             f"Installed the {SERVICE} service, the {BIN_LINK} command and the \"iGam3 Screen\" application icon"))
+    if PROXMOX:
+        print(tr(f"Đã cài dịch vụ hệ thống {SERVICE} (chạy bằng root, tự bật khi khởi động) và lệnh {BIN_LINK}",
+                 f"Installed the {SERVICE} system service (runs as root, starts at boot) and the {BIN_LINK} command"))
+        print(tr("Bật ngay và tự chạy khi khởi động: igam3-screen enable",
+                 "Start now and at boot: igam3-screen enable"))
+    else:
+        DESKTOP_FILE.parent.mkdir(parents=True, exist_ok=True)
+        DESKTOP_FILE.write_text(
+            "[Desktop Entry]\nType=Application\nName=iGam3 Screen\n"
+            "Comment=Manage the 3.5\" screen of the iGam3\n"
+            "Comment[vi]=Quản lý màn hình 3.5\" của máy iGam3\n"
+            f"Exec={ROOT / 'igam3-screen'} panel\n"
+            f"Icon={APP / 'res/icons/monitor-icon-17865/64.png'}\nCategories=Utility;\n", encoding="utf8")
+        print(tr(f"Đã cài dịch vụ {SERVICE}, lệnh {BIN_LINK} và biểu tượng \"iGam3 Screen\" trong menu ứng dụng",
+                 f"Installed the {SERVICE} service, the {BIN_LINK} command and the \"iGam3 Screen\" application icon"))
     if args.enable:
         sys.exit(SCREEN.set_autostart(True, now=True))
 
@@ -1542,6 +1585,7 @@ def start_monitor(control, settings):
 def cmd_run(_):
     """Entry point of the background screen program: shows the main screen chosen in settings.yaml"""
     os.chdir(APP)
+    RUNTIME.mkdir(mode=0o700, parents=True, exist_ok=True)  # /run/igam3-screen on Proxmox: created after each boot
     # Language of the dashboard values (sensors_custom) and dates (babel)
     os.environ["IGAM3_LANG"] = i18n.LANG
     set_date_language()

@@ -15,6 +15,8 @@ management tools and installers made for the iGam3.
 ## Features
 
 - **Dashboard**: CPU (%, temperature, clock speed), RAM, SSD, Wi-Fi/LAN speed, IP address, uptime, ping, date and time.
+- **Proxmox VE**: runs as a root system service on a Proxmox host, with a dashboard block for running VMs/containers
+  and the ZFS or LVM thin pool of the guests.
   **Turn each block on or off** and the layout rearranges itself; change the **title**, **tag** and **background
   picture**; 38 other 3.5" themes are included.
 - **Your name on every screen**: dashboard, Vietnam Theme, alerts, QR code and web panel. By default **Hoài Nguyễn**,
@@ -100,6 +102,39 @@ bash igam3-screen/install.sh
   - installs `python3-tk` for the configuration window of turing-smart-screen-python.
 
 Other options: `--skip-root` (skip the sudo step), `--skip-service` (only copy the program and prepare Python), `--help`.
+
+## Install on Proxmox VE
+
+Proxmox VE is Debian with no desktop, so the screen runs as a **system service as root**, started at boot without
+anyone logging in. The installer detects `/etc/pve` and does the Proxmox setup by itself:
+
+```bash
+# as root on the Proxmox host (SSH is fine)
+git clone https://github.com/nguyenduchoai/igam3-screen.git /root/igam3-screen
+bash /root/igam3-screen/install.sh
+```
+
+On Proxmox it also:
+
+- installs `python3-venv` when missing, then creates the virtualenv in `/root/igam3-screen`;
+- writes `/etc/systemd/system/igam3-screen.service` (and `igam3-screen-web.service` for the local network), enabled
+  at boot;
+- puts the `igam3-screen` command in `/usr/local/bin`;
+- turns on the **Proxmox block** on the first install: running/total **VMs** and **containers**, and the SSD gauge
+  follows the guest storage: the **ZFS pool** (`rpool` or the first pool), else the **LVM thin pool**
+  (`pve/data`), instead of the root partition.
+
+```bash
+igam3-screen status
+igam3-screen web --password     # then open it to your phone:
+igam3-screen web --lan on
+igam3-screen blocks network=on proxmox=on system=off
+journalctl -u igam3-screen -f
+```
+
+The screen is a CH340/CH341 USB serial device (`1a86:5722`), usually `/dev/ttyUSB0` on Proxmox. No udev permission is
+needed because the service runs as root. Other dashboard blocks, themes, pictures, alerts, Telegram and the night
+schedule work the same as on Ubuntu.
 
 ## Install on macOS
 

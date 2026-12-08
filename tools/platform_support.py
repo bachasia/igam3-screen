@@ -13,6 +13,10 @@ from pathlib import Path
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
 LINUX = not WINDOWS and not MACOS
+# Proxmox VE: Debian with the /etc/pve cluster filesystem, no desktop session and usually only the root user.
+# Its services are system units started as root at boot, not user units tied to a login session.
+PROXMOX = LINUX and Path("/etc/pve").is_dir()
+SYSTEM_UNIT_DIR = Path("/etc/systemd/system")
 
 
 def venv_python(root, windowless=False):
@@ -26,7 +30,12 @@ def runtime_dir():
         return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "igam3-screen"
     if MACOS:
         return Path.home() / "Library" / "Caches" / "igam3-screen"
-    return Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "igam3-screen"
+    base = os.environ.get("XDG_RUNTIME_DIR", "")
+    if base and Path(base).is_dir():  # desktop / logind session
+        return Path(base) / "igam3-screen"
+    if PROXMOX or os.getuid() == 0:  # root without a login session (Proxmox boot service)
+        return Path("/run/igam3-screen")
+    return Path(f"/run/user/{os.getuid()}") / "igam3-screen"
 
 
 def background_kwargs():
@@ -138,6 +147,17 @@ class SystemdUserService:
 
     def set_autostart(self, on, now=False):
         return self._run("enable" if on else "disable", *(["--now"] if now else []), self.unit)
+
+
+class SystemdSystemService(SystemdUserService):
+    """Linux system unit, started as root at boot (Proxmox VE: no desktop session for the screen owner)"""
+
+    def _run(self, *args):
+        return subprocess.run(["systemctl", *args]).returncode
+
+    def _query(self, verb):
+        result = subprocess.run(["systemctl", verb, self.unit], capture_output=True, text=True)
+        return result.stdout.strip()
 
 
 class WindowsBackgroundTask:

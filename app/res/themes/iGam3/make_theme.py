@@ -29,14 +29,18 @@ BLOCKS = {
     "network": ("Mạng", "Network"),
     "system": ("Hệ thống", "System"),
     "ai": ("Token AI", "AI tokens"),
+    "proxmox": ("Proxmox", "Proxmox"),
 }
-DEFAULT_OFF = ("ai",)  # added after the first versions: existing dashboards keep their layout
-BOTTOM_BLOCKS = ("network", "system", "ai")  # panels of the bottom row, which has room for two of them
+DEFAULT_OFF = ("ai", "proxmox")  # added after the first versions: existing dashboards keep their layout
+BOTTOM_BLOCKS = ("network", "system", "ai", "proxmox")  # panels of the bottom row, room for two of them
 BOTTOM_MAX = 2
 LABELS = {  # words drawn on the dashboard
     "network": ("MẠNG", "NETWORK"),
     "system": ("HỆ THỐNG", "SYSTEM"),
     "ai": ("TOKEN AI", "AI TOKENS"),
+    "proxmox": ("PROXMOX", "PROXMOX"),
+    "vms": ("Máy ảo", "VMs"),
+    "cts": ("Container", "CTs"),
     "today": ("hôm nay", "today"),
     "uptime": ("Thời gian chạy", "Uptime"),
     "ping": ("Ping", "Ping"),
@@ -111,12 +115,24 @@ GAUGES = [
 RAM_SIZES_GB = (1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256)
 
 
-def macos_sensors():
+def tools_module(name):
     tools = str(THEME_DIR.parents[3] / "tools")
     if tools not in sys.path:
         sys.path.append(tools)
-    import macos_sensors as module
-    return module
+    return __import__(name)
+
+
+def macos_sensors():
+    return tools_module("macos_sensors")
+
+
+def proxmox_sensors():
+    """None on a machine that is not a Proxmox host"""
+    try:
+        module = tools_module("proxmox")
+        return module if module.available() else None
+    except Exception:
+        return None
 
 
 def hardware_labels():
@@ -152,6 +168,11 @@ def hardware_labels():
             psutil.disk_usage(Path.home().anchor if os.name == "nt" else "/").total
     gb = size / 1e9
     labels["ssd"] = f"{gb / 1000:.1f}".rstrip("0").rstrip(".") + " TB" if gb >= 1000 else f"{round(gb)} GB"
+    node = proxmox_sensors()
+    if node:  # Proxmox: the gauge shows the ZFS pool that holds the guests, its name is more useful than the disk size
+        pool = node.storage_name()
+        if pool:
+            labels["ssd"] = pool
     return labels
 
 
@@ -302,6 +323,10 @@ def draw_background(custom, layout, lang="vi"):
             d.text((x + w - 12, y + 10), label("today", lang), font=font(ROBOTO, 10), fill=MUTED, anchor="rt")
             d.text((x + 12, row1), "Claude Code", font=font(ROBOTO_MEDIUM, 12), fill=SUB, anchor="lm")
             d.text((x + 12, row2), "Codex", font=font(ROBOTO_MEDIUM, 12), fill=SUB, anchor="lm")
+        elif key == "proxmox":
+            d.text((x + 12, y + 9), label("proxmox", lang), font=font(ROBOTO_BOLD, 12), fill=CYAN, anchor="lt")
+            d.text((x + 12, row1), label("vms", lang), font=font(ROBOTO_MEDIUM, 12), fill=SUB, anchor="lm")
+            d.text((x + 12, row2), label("cts", lang), font=font(ROBOTO_MEDIUM, 12), fill=SUB, anchor="lm")
         else:
             d.text((x + 12, y + 9), label("system", lang), font=font(ROBOTO_BOLD, 12), fill=GREEN, anchor="lt")
             d.text((x + 12, row1), label("uptime", lang), font=font(ROBOTO_MEDIUM, 12), fill=SUB, anchor="lm")
@@ -386,6 +411,10 @@ def write_theme_yaml(custom, layout, lang="vi"):
         elif key == "ai":
             texts.append(custom_text("Igam3AiClaude", x + w - 102, row1 - 8, 90, 16, MONO_BOLD, 12, TEXT, "rm"))
             texts.append(custom_text("Igam3AiCodex", x + w - 102, row2 - 8, 90, 16, MONO_BOLD, 12, TEXT, "rm"))
+        elif key == "proxmox":
+            texts.append(custom_text("Igam3ProxmoxNode", x + 84, y + 8, w - 96, 15, MONO, 11, SUB, "rm"))
+            texts.append(custom_text("Igam3ProxmoxVm", x + w - 102, row1 - 8, 90, 16, MONO_BOLD, 12, TEXT, "rm"))
+            texts.append(custom_text("Igam3ProxmoxCt", x + w - 102, row2 - 8, 90, 16, MONO_BOLD, 12, TEXT, "rm"))
         else:
             texts.append(custom_text("Igam3Uptime", x + w - 118, row1 - 8, 106, 16, MONO_BOLD, 12, TEXT, "rm"))
             texts.append(custom_text("Igam3Ping", x + w - 118, row2 - 8, 106, 16, MONO_BOLD, 12, TEXT, "rm"))

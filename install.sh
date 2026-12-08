@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# igam3-screen installer: manager of the 3.5" screen (Turing Smart Screen / TURZX, USB 1a86:5722) of the iGam3 M1, on Ubuntu.
-# Run it as a normal user (not with sudo): it asks for the sudo password itself when it needs it.
+# igam3-screen installer: manager of the 3.5" screen (Turing Smart Screen / TURZX, USB 1a86:5722) of the iGam3 M1.
+# Ubuntu/Debian desktop: run it as a normal user (not with sudo), it asks for the sudo password when needed.
+# Proxmox VE (detected by /etc/pve): run it as root; the screen runs as a system service started at boot.
 #   From the one-file installer:  bash igam3-screen-installer-<version>.run    (no Internet needed)
 #   From the source code:         git clone ... && bash igam3-screen/install.sh  (downloads the Python libraries)
 # Reinstall / upgrade: run the installer again, the settings, pictures and password are kept.
@@ -12,6 +13,8 @@ DEST="$HOME/igam3-screen"
 INIT_ARGS=()
 ROOT_SETUP=1
 SERVICE=1
+PROXMOX=0
+[[ -d /etc/pve ]] && PROXMOX=1  # Proxmox VE: Debian with /etc/pve, root only, no desktop session
 case "${LANGUAGE:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in vi*) VI=1 ;; *) VI=0 ;; esac
 for ((i = 1; i < $#; i++)); do  # --lang first: it decides the language of the messages below
     if [[ "${!i}" == "--lang" ]]; then j=$((i + 1)); [[ "${!j}" == "vi" ]] && VI=1 || VI=0; fi
@@ -59,13 +62,21 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-[[ $EUID -ne 0 ]] || die "$(t "Hãy chạy bằng tài khoản thường, không dùng sudo. Bộ cài sẽ tự hỏi mật khẩu khi cần." \
-                           "Run this as a normal user, without sudo. The installer asks for the password when needed.")"
+if [[ $EUID -eq 0 ]] && (( ! PROXMOX )); then
+    die "$(t "Hãy chạy bằng tài khoản thường, không dùng sudo. Bộ cài sẽ tự hỏi mật khẩu khi cần." \
+           "Run this as a normal user, without sudo. The installer asks for the password when needed.")"
+fi
+if [[ $EUID -eq 0 ]]; then ROOT_SETUP=0; fi  # Proxmox: already root, the system service is installed by the tool
 [[ "$(uname -m)" == "x86_64" ]] || warn "$(t "Bộ cài làm cho máy x86_64 (iGam3 M1), máy này là" \
                                            "This installer is made for x86_64 (iGam3 M1), this computer is") $(uname -m)."
 command -v python3 >/dev/null || die "$(t "Máy chưa có python3." "python3 is missing.")"
-command -v systemctl >/dev/null || die "$(t "Cần Ubuntu có systemd." "A Linux with systemd is required.")"
+command -v systemctl >/dev/null || die "$(t "Cần Linux có systemd (Ubuntu, Debian, Proxmox)." \
+                                          "A Linux with systemd is required (Ubuntu, Debian, Proxmox).")"
 PYVER=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+if (( PROXMOX )) && ! python3 -c 'import venv' >/dev/null 2>&1; then
+    say "$(t "Cài python3-venv cho Proxmox/Debian" "Installing python3-venv for Proxmox/Debian")"
+    apt-get update -qq && apt-get install -y -qq python3-venv || die "$(t "Không cài được python3-venv" "Cannot install python3-venv")"
+fi
 if command -v lsusb >/dev/null && ! lsusb -d 1a86:5722 >/dev/null 2>&1; then
     warn "$(t "Chưa thấy màn hình USB 1a86:5722 (Turing/TURZX 3.5\"). Vẫn cài; màn sẽ chạy khi máy nhận được màn." \
               "No USB screen 1a86:5722 (Turing/TURZX 3.5\") found. Installing anyway; it starts once the screen is detected.")"
@@ -82,7 +93,11 @@ if [[ -f "$DEST/tools/igam3_screen.py" ]]; then
     say "$(t "Đã có bản cài: nâng cấp, giữ nguyên cấu hình, ảnh và mật khẩu" \
              "Already installed: upgrading, keeping the settings, pictures and password")"
     if (( SERVICE )); then
-        systemctl --user stop igam3-screen.service 2>/dev/null || true
+        if (( PROXMOX )); then
+            systemctl stop igam3-screen.service igam3-screen-web.service 2>/dev/null || true
+        else
+            systemctl --user stop igam3-screen.service 2>/dev/null || true
+        fi
     fi
     (
         cd "$DEST"
@@ -153,8 +168,13 @@ if (( ROOT_SETUP )); then
              "Screen permission and start (needs the sudo password)")"
     sudo "$DEST/setup-root.sh" --lang "$(t vi en)"
 elif (( SERVICE )); then
-    systemctl --user enable --now igam3-screen.service ||
-        warn "$(t "Chưa bật được màn hình. Chạy:" "The screen did not start. Run:") sudo $DEST/setup-root.sh"
+    if (( PROXMOX )); then
+        systemctl enable --now igam3-screen.service ||
+            warn "$(t "Chưa bật được màn hình. Chạy:" "The screen did not start. Run:") systemctl enable --now igam3-screen.service"
+    else
+        systemctl --user enable --now igam3-screen.service ||
+            warn "$(t "Chưa bật được màn hình. Chạy:" "The screen did not start. Run:") sudo $DEST/setup-root.sh"
+    fi
 fi
 
 echo

@@ -194,12 +194,24 @@ class Igam3RamText(CustomDataSource):
         pass
 
 
+def _proxmox():
+    # Proxmox host (Linux): the dashboard shows the storage pool of the node rather than the root partition
+    if os.name == "nt" or sys.platform == "darwin":
+        return None
+    try:
+        import proxmox
+        return proxmox if proxmox.available() else None
+    except Exception:
+        return None
+
+
 class Igam3DiskPercent(CustomDataSource):
     value = 0.0
 
     def as_numeric(self) -> float:
         try:
-            self.value = psutil.disk_usage(SYSTEM_DISK).percent
+            node = _proxmox()
+            self.value = node.storage_percent() if node else psutil.disk_usage(SYSTEM_DISK).percent
         except Exception:
             self.value = 0.0
         return self.value
@@ -217,6 +229,9 @@ class Igam3DiskText(CustomDataSource):
 
     def as_string(self) -> str:
         try:
+            node = _proxmox()
+            if node:
+                return node.storage_text()
             du = psutil.disk_usage(SYSTEM_DISK)
             return f"{_gib(du.used)} / {_gib(du.total)} GB"
         except Exception:
@@ -264,6 +279,51 @@ class Igam3Hostname(CustomDataSource):
     def as_string(self) -> str:
         try:
             return socket.gethostname()
+        except Exception:
+            return "-"
+
+    def last_values(self) -> List[float]:
+        pass
+
+
+class Igam3ProxmoxNode(CustomDataSource):
+    def as_numeric(self) -> float:
+        pass
+
+    def as_string(self) -> str:
+        try:
+            node = _proxmox()
+            return node.node_name()[:18] if node else "-"
+        except Exception:
+            return "-"
+
+    def last_values(self) -> List[float]:
+        pass
+
+
+class Igam3ProxmoxVm(CustomDataSource):
+    def as_numeric(self) -> float:
+        pass
+
+    def as_string(self) -> str:
+        try:
+            node = _proxmox()
+            return node.vms_text() if node else "-"
+        except Exception:
+            return "-"
+
+    def last_values(self) -> List[float]:
+        pass
+
+
+class Igam3ProxmoxCt(CustomDataSource):
+    def as_numeric(self) -> float:
+        pass
+
+    def as_string(self) -> str:
+        try:
+            node = _proxmox()
+            return node.containers_text() if node else "-"
         except Exception:
             return "-"
 

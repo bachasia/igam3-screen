@@ -13,6 +13,13 @@ if [[ $EUID -ne 0 ]]; then
 fi
 TARGET_USER="${SUDO_USER:-}"
 if [[ -z "$TARGET_USER" || "$TARGET_USER" == "root" ]]; then
+    if [[ -d /etc/pve ]]; then
+        # Proxmox VE: no desktop user, the screen service is a system unit running as root
+        echo "$(t "Proxmox: dịch vụ chạy bằng root, không cần thêm quyền cho người dùng." \
+                  "Proxmox: the service runs as root, no per-user permission is needed.")"
+        systemctl enable --now igam3-screen.service || true
+        exit 0
+    fi
     echo "$(t "Hãy chạy bằng sudo từ tài khoản người dùng thường (không đăng nhập root)." \
               "Run it with sudo from a normal user account (not logged in as root).")" >&2
     exit 1

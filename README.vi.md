@@ -14,6 +14,8 @@ rồi thêm theme, công cụ quản lý và bộ cài riêng cho iGam3.
 ## Tính năng
 
 - **Bảng thông số**: CPU (%, nhiệt độ, xung), RAM, SSD, tốc độ Wi-Fi/LAN, IP, thời gian chạy, ping, ngày giờ.
+- **Proxmox VE**: chạy thành dịch vụ hệ thống bằng root trên máy Proxmox, có khối hiển thị máy ảo/container
+  đang chạy và dung lượng ZFS hoặc LVM thin pool chứa máy ảo.
   **Bật/tắt từng khối**, bố cục tự dàn lại; đổi **tiêu đề**, **nhãn**, **ảnh nền**; kèm 38 theme 3.5" khác có sẵn.
 - **Tên của bạn trên mọi màn**: bảng thông số, Vietnam Theme, cảnh báo, mã QR và giao diện web. Mặc định là
   **Hoài Nguyễn**, nhãn **Bizino.AI**.
@@ -96,6 +98,36 @@ bash igam3-screen/install.sh
   - cài `python3-tk` cho trình cấu hình gốc.
 
 Tuỳ chọn khác: `--skip-root` (bỏ bước sudo), `--skip-service` (chỉ chép và chuẩn bị Python), `--help`.
+
+## Cài trên Proxmox VE
+
+Proxmox VE là Debian không có màn hình desktop, nên chương trình chạy thành **dịch vụ hệ thống bằng root**, tự bật khi
+khởi động mà không cần ai đăng nhập. Bộ cài tự nhận ra Proxmox qua thư mục `/etc/pve`:
+
+```bash
+# chạy bằng root trên máy Proxmox (SSH cũng được)
+git clone https://github.com/nguyenduchoai/igam3-screen.git /root/igam3-screen
+bash /root/igam3-screen/install.sh
+```
+
+Trên Proxmox bộ cài còn:
+
+- cài `python3-venv` nếu thiếu, rồi tạo môi trường Python trong `/root/igam3-screen`;
+- ghi `/etc/systemd/system/igam3-screen.service` (và `igam3-screen-web.service` cho mạng LAN), bật sẵn khi khởi động;
+- đặt lệnh `igam3-screen` vào `/usr/local/bin`;
+- bật sẵn **khối Proxmox** ở lần cài đầu: số **máy ảo** và **container** đang chạy/tổng, và gauge SSD theo **ZFS pool**
+  (`rpool` hoặc pool đầu tiên), không có ZFS thì theo **LVM thin pool** (`pve/data`), thay vì phân vùng gốc.
+
+```bash
+igam3-screen status
+igam3-screen web --password     # rồi mở cho điện thoại:
+igam3-screen web --lan on
+igam3-screen blocks network=on proxmox=on system=off
+journalctl -u igam3-screen -f
+```
+
+Màn hình là thiết bị USB serial CH340/CH341 (`1a86:5722`), trên Proxmox thường là `/dev/ttyUSB0`. Không cần quy tắc udev
+vì dịch vụ chạy bằng root. Các khối khác, theme, ảnh, cảnh báo, Telegram và hẹn giờ ban đêm dùng như trên Ubuntu.
 
 ## Cài trên macOS
 
